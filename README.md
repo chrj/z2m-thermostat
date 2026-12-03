@@ -1,4 +1,117 @@
 # z2m-thermostat
 
 z2m-thermostat switches a zigbee2mqtt plug on and off from the readings of a
-zigbee2mqtt temperature sensor.
+zigbee2mqtt temperature sensor. It controls a heater with two temperature
+thresholds.
+
+## How it works
+
+The controller subscribes to the topic of the sensor, for example
+`zigbee2mqtt/garage`. It reads the `temperature` field of each message.
+
+- At or below the `-on` temperature, the heater switches on.
+- At or above the `-off` temperature, the heater switches off.
+- Between the two thresholds, the heater keeps its state. This gap
+  (hysteresis) prevents fast on-off cycles of the plug relay.
+
+The controller sends the state to `zigbee2mqtt/<plug>/set` after each reading
+and after each `-interval`. The repeated sends correct a lost command.
+
+## Failsafes
+
+A heater that stays on without control is a fire risk. The controller has
+these failsafes:
+
+- **Start:** The heater is off until the first reading arrives.
+- **No readings:** If no reading arrives in the `-stale-after` period, the
+  heater switches off. This period must be longer than the maximum report
+  interval of the sensor.
+- **Bad readings:** The controller ignores temperatures less than -50 °C or
+  more than 100 °C. A sensor fault can cause such values.
+- **Stop:** When the controller gets SIGTERM or SIGINT, it switches the heater
+  off.
+- **Countdown on the plug:** With `-auto-off`, each ON command also sends
+  `countdown_to_turn_off` to the plug. Each new command starts the countdown
+  again. If the controller, the broker, or zigbee2mqtt stops, the plug
+  switches off by itself when the countdown ends.
+
+The countdown is the only failsafe that works when the host stops. Only some
+plugs have the `countdown_to_turn_off` attribute, for example the Third
+Reality 3RSP02064Z. This plug keeps the countdown value. As a result, the
+countdown also starts after a manual ON, for example from the zigbee2mqtt
+frontend. To use the plug for a different device, set
+`countdown_to_turn_off` to 0.
+
+## Flags
+
+| Flag | Default | Description |
+|---|---|---|
+| `-sensor` | (required) | Friendly name of the temperature sensor. |
+| `-plug` | (required) | Friendly name of the plug that powers the heater. |
+| `-on` | (required) | Switch the heater on at or below this temperature in °C. |
+| `-off` | (required) | Switch the heater off at or above this temperature in °C. |
+| `-broker` | `tcp://mqtt:1883` | MQTT broker URL. |
+| `-client-id` | `z2m-thermostat` | MQTT client ID. Each running controller needs a different ID. |
+| `-base-topic` | `zigbee2mqtt` | zigbee2mqtt base topic. |
+| `-stale-after` | `90m` | Switch the heater off when the last reading is older than this. |
+| `-interval` | `5m` | Time between two sends of the heater state. |
+| `-auto-off` | `0` (off) | Countdown for the plug, sent with each ON command. Must be longer than `-interval`. |
+
+The defaults of `-stale-after` and `-interval` fit a sensor that reports at
+least one time each hour. Use an `-auto-off` of three times the `-interval`.
+Then two lost commands in sequence do not switch the heater off.
+
+## Install with Docker Compose
+
+Before you connect a heater, do these steps:
+
+1. Set `power_on_behavior` of the plug to `off`. Then the heater stays off
+   after a power failure.
+2. Make sure that the plug can carry the current of the heater. A 1500 W
+   heater at 120 V uses 12.5 A.
+3. Keep the protections of the heater on: its thermostat, its tip-over switch,
+   and its overheat cutoff.
+
+Then install the controller:
+
+1. Put this repository next to the `docker-compose.yaml` of zigbee2mqtt.
+2. Add this service to `docker-compose.yaml`:
+
+   ```yaml
+   z2m-thermostat:
+     build: ./z2m-thermostat
+     container_name: z2m-thermostat
+     restart: unless-stopped
+     depends_on:
+       - mqtt
+     command:
+       - -broker=tcp://mqtt:1883
+       - -sensor=garage
+       - -plug=garage-heater
+       - -on=5
+       - -off=8
+       - -auto-off=15m
+   ```
+
+3. Build and start the service:
+
+   ```sh
+   docker compose up -d --build z2m-thermostat
+   ```
+
+4. Read the log:
+
+   ```sh
+   docker compose logs -f z2m-thermostat
+   ```
+
+   The log shows `connected to broker`. Then it shows one `temperature reading`
+   line for each message from the sensor.
+
+## Development
+
+```sh
+make test    # go test -race ./...
+make lint    # golangci-lint run ./...
+make docker  # build the container image
+```
