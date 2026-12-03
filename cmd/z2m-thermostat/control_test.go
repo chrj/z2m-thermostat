@@ -6,6 +6,7 @@ import (
 	"errors"
 	"log/slog"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -148,246 +149,293 @@ func TestPlugCommand(t *testing.T) {
 	}
 }
 
-// harness runs control in a goroutine and records each state that it sends.
-type harness struct {
-	readings chan reading
-	ticks    chan time.Time
-	sent     chan thermostat.State
-	cancel   context.CancelFunc
-	done     chan struct{}
-	logs     *bytes.Buffer
+// recorder holds the states that a test controller sends.
+type recorder struct {
+	sent []string
+	errs []error
 }
 
-// startControl starts a controller at t0 with the thresholds 5 °C and 8 °C, a
+// send records s. It returns the next error from errs, or nil when errs is
+// empty.
+func (r *recorder) send(s thermostat.State) error {
+	r.sent = append(r.sent, s.String())
+	if len(r.errs) == 0 {
+		return nil
+	}
+	err := r.errs[0]
+	r.errs = r.errs[1:]
+	return err
+}
+
+// take returns the states sent since the last call, joined with spaces.
+func (r *recorder) take() string {
+	got := strings.Join(r.sent, " ")
+	r.sent = nil
+	return got
+}
+
+// newController returns a controller with the thresholds 5 °C and 8 °C, a
 // stale-after period of 90 minutes, and the given resend interval. The first
-// sends return the errors in sendErrs, in sequence. All later sends succeed.
-func startControl(t *testing.T, interval time.Duration, sendErrs ...error) *harness {
+// sends return the errors in sendErrs, in sequence.
+func newController(t *testing.T, interval time.Duration, sendErrs ...error) (*controller, *recorder, *bytes.Buffer) {
 	t.Helper()
 	th, err := thermostat.New(thermostat.Config{OnAt: 5, OffAt: 8, StaleAfter: 90 * time.Minute})
 	if err != nil {
 		t.Fatalf("thermostat.New() error = %v", err)
 	}
-	ctx, cancel := context.WithCancel(context.Background())
-	h := &harness{
-		readings: make(chan reading),
-		ticks:    make(chan time.Time),
-		sent:     make(chan thermostat.State, 64),
-		cancel:   cancel,
-		done:     make(chan struct{}),
-		logs:     &bytes.Buffer{},
+	rec := &recorder{errs: sendErrs}
+	logs := &bytes.Buffer{}
+	c := &controller{
+		logger:   slog.New(slog.NewTextHandler(logs, nil)),
+		th:       th,
+		interval: interval,
+		send:     rec.send,
 	}
-	logger := slog.New(slog.NewTextHandler(h.logs, nil))
-	send := func(s thermostat.State) error {
-		h.sent <- s
-		if len(sendErrs) > 0 {
-			err := sendErrs[0]
-			sendErrs = sendErrs[1:]
-			return err
-		}
-		return nil
-	}
-	c := &controller{logger: logger, th: th, interval: interval, send: send}
-	go func() {
-		defer close(h.done)
-		c.run(ctx, t0, h.readings, h.ticks)
-	}()
-	t.Cleanup(func() {
-		cancel()
-		<-h.done
-	})
-	return h
+	return c, rec, logs
 }
 
-func (h *harness) expectSent(t *testing.T, want thermostat.State) {
-	t.Helper()
-	select {
-	case got := <-h.sent:
-		if got != want {
-			t.Fatalf("sent %s, want %s", got, want)
-		}
-	case <-time.After(2 * time.Second):
-		t.Fatalf("no send within 2s, want %s", want)
-	}
+// event is one reading or one tick, and the sends that it must cause.
+type event struct {
+	tick bool
+	temp float64       // reading only
+	at   time.Duration // when the reading arrived, or when the tick ran
+	late time.Duration // reading only: the time it waited before processing
+	want string        // the states sent, or "" for no send
 }
 
-// stop ends the controller, makes sure that it sends Off, and returns the log
-// output.
-func (h *harness) stop(t *testing.T) string {
-	t.Helper()
-	h.cancel()
-	h.expectSent(t, thermostat.Off)
-	<-h.done
-	if n := len(h.sent); n != 0 {
-		t.Fatalf("%d unexpected sends after shutdown", n)
-	}
-	return h.logs.String()
-}
-
-type step struct {
-	temp   float64       // used when tick is false
-	at     time.Duration // offset from t0
-	tick   bool
-	wantTx thermostat.State
-}
-
-func TestControl(t *testing.T) {
+func TestController(t *testing.T) {
 	tests := []struct {
-		name  string
-		steps []step
+		name     string
+		interval time.Duration
+		sendErrs []error
+		events   []event
 	}{
 		{
 			name: "follows the hysteresis",
-			steps: []step{
-				{temp: 6, at: 0, wantTx: thermostat.Off},
-				{temp: 4.8, at: time.Minute, wantTx: thermostat.On},
-				{temp: 7, at: 2 * time.Minute, wantTx: thermostat.On},
-				{temp: 8, at: 3 * time.Minute, wantTx: thermostat.Off},
-				{temp: 6, at: 4 * time.Minute, wantTx: thermostat.Off},
+			events: []event{
+				{temp: 6, at: 0, want: "OFF"},
+				{temp: 4.8, at: time.Minute, want: "ON"},
+				{temp: 7, at: 2 * time.Minute, want: "ON"},
+				{temp: 8, at: 3 * time.Minute, want: "OFF"},
+				{temp: 6, at: 4 * time.Minute, want: "OFF"},
 			},
 		},
 		{
-			name: "tick sends the state again",
-			steps: []step{
-				{temp: 4, at: 0, wantTx: thermostat.On},
-				{tick: true, at: 5 * time.Minute, wantTx: thermostat.On},
-				{tick: true, at: 10 * time.Minute, wantTx: thermostat.On},
+			name: "tick sends an unchanged state only after the interval",
+			events: []event{
+				{temp: 4, at: 0, want: "ON"},
+				{tick: true, at: 30 * time.Second},
+				{tick: true, at: 4*time.Minute + 30*time.Second},
+				{tick: true, at: 5 * time.Minute, want: "ON"},
+				{tick: true, at: 9 * time.Minute},
+				{tick: true, at: 10 * time.Minute, want: "ON"},
 			},
 		},
 		{
-			name: "tick before the first reading sends off",
-			steps: []step{
-				{tick: true, at: 5 * time.Minute, wantTx: thermostat.Off},
+			name: "a reading resets the resend interval",
+			events: []event{
+				{temp: 4, at: 0, want: "ON"},
+				{temp: 6, at: 4 * time.Minute, want: "ON"},
+				{tick: true, at: 5 * time.Minute},
+				{tick: true, at: 9 * time.Minute, want: "ON"},
+			},
+		},
+		{
+			name: "tick before the first reading sends off after the interval",
+			events: []event{
+				{tick: true, at: 30 * time.Second},
+				{tick: true, at: 5 * time.Minute, want: "OFF"},
 			},
 		},
 		{
 			name: "stale readings force the heater off",
-			steps: []step{
-				{temp: 4, at: 0, wantTx: thermostat.On},
-				{tick: true, at: 91 * time.Minute, wantTx: thermostat.Off},
-				{temp: 6, at: 95 * time.Minute, wantTx: thermostat.Off},
-				{temp: 5, at: 96 * time.Minute, wantTx: thermostat.On},
+			events: []event{
+				{temp: 4, at: 0, want: "ON"},
+				{tick: true, at: 90 * time.Minute, want: "ON"},
+				{tick: true, at: 90*time.Minute + 30*time.Second, want: "OFF"},
+				{temp: 6, at: 95 * time.Minute, want: "OFF"},
+				{temp: 5, at: 96 * time.Minute, want: "ON"},
+			},
+		},
+		{
+			name:     "stale shutdown does not wait for the interval",
+			interval: 2 * time.Hour,
+			events: []event{
+				{temp: 4, at: 0, want: "ON"},
+				{tick: true, at: 30 * time.Second},
+				{tick: true, at: 90*time.Minute + 30*time.Second, want: "OFF"},
+			},
+		},
+		{
+			name: "expired queued reading does not switch the heater on",
+			events: []event{
+				{temp: 4, at: 0, want: "ON"},
+				{tick: true, at: 91 * time.Minute, want: "OFF"},
+				// Arrived at 1m, processed at 91m10s after a slow send.
+				{temp: 3, at: time.Minute, late: 90*time.Minute + 10*time.Second},
+				{tick: true, at: 91*time.Minute + 30*time.Second},
+				{temp: 3, at: 92 * time.Minute, want: "ON"},
+			},
+		},
+		{
+			name:     "failed send is retried at the next tick",
+			sendErrs: []error{errors.New("broker unreachable")}, // the start send
+			events: []event{
+				{tick: true, at: 30 * time.Second, want: "OFF"},
+				{tick: true, at: time.Minute},
 			},
 		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			h := startControl(t, 5*time.Minute)
-			h.expectSent(t, thermostat.Off)
-			for i, s := range tt.steps {
-				if s.tick {
-					h.ticks <- t0.Add(s.at)
-				} else {
-					h.readings <- reading{temp: s.temp, at: t0.Add(s.at)}
-				}
-				t.Logf("step %d", i)
-				h.expectSent(t, s.wantTx)
+			interval := tt.interval
+			if interval == 0 {
+				interval = 5 * time.Minute
 			}
-			h.stop(t)
+			c, rec, logs := newController(t, interval, tt.sendErrs...)
+			c.start(t0)
+			if got := rec.take(); got != "OFF" {
+				t.Fatalf("start sent %q, want %q", got, "OFF")
+			}
+			for i, e := range tt.events {
+				if e.tick {
+					c.tick(t0.Add(e.at))
+				} else {
+					c.reading(t0.Add(e.at+e.late), reading{temp: e.temp, at: t0.Add(e.at)})
+				}
+				if got := rec.take(); got != e.want {
+					t.Fatalf("event %d %+v: sent %q, want %q\nlogs:\n%s", i, e, got, e.want, logs)
+				}
+			}
+			c.stop()
+			if got := rec.take(); got != "OFF" {
+				t.Errorf("stop sent %q, want %q", got, "OFF")
+			}
 		})
 	}
 }
 
-func TestControlLogsStaleWarningOnce(t *testing.T) {
-	h := startControl(t, 5*time.Minute)
-	h.expectSent(t, thermostat.Off)
-
-	// Before the first reading, a stale tick is not a fault.
-	h.ticks <- t0.Add(5 * time.Minute)
-	h.expectSent(t, thermostat.Off)
-
-	h.readings <- reading{temp: 4, at: t0.Add(6 * time.Minute)}
-	h.expectSent(t, thermostat.On)
-	for _, at := range []time.Duration{97, 102, 107} {
-		h.ticks <- t0.Add(at * time.Minute)
-		h.expectSent(t, thermostat.Off)
+func TestControllerLogs(t *testing.T) {
+	tests := []struct {
+		name     string
+		sendErrs []error
+		run      func(c *controller)
+		want     []string // each must appear exactly once
+	}{
+		{
+			name: "stale warning once per gap",
+			run: func(c *controller) {
+				c.start(t0)
+				c.tick(t0.Add(5 * time.Minute)) // before the first reading: no warning
+				c.reading(t0.Add(6*time.Minute), reading{temp: 4, at: t0.Add(6 * time.Minute)})
+				c.tick(t0.Add(97 * time.Minute))
+				c.tick(t0.Add(102 * time.Minute))
+				c.tick(t0.Add(107 * time.Minute))
+			},
+			want: []string{`level=WARN msg="no temperature reading in the stale-after period, heater forced off"`},
+		},
+		{
+			name: "expired reading",
+			run: func(c *controller) {
+				c.start(t0)
+				c.reading(t0.Add(91*time.Minute+10*time.Second), reading{temp: 3, at: t0.Add(time.Minute)})
+			},
+			want: []string{`level=WARN msg="temperature reading expired before it was processed, ignored" temperature=3 age=1h30m10s`},
+		},
+		{
+			name: "state change",
+			run: func(c *controller) {
+				c.start(t0)
+				c.reading(t0, reading{temp: 4, at: t0})
+			},
+			want: []string{`msg="heater state changed" from=OFF to=ON temperature=4`},
+		},
+		{
+			name:     "send error",
+			sendErrs: []error{errors.New("broker unreachable")},
+			run: func(c *controller) {
+				c.start(t0)
+				c.stop()
+			},
+			want: []string{
+				`level=ERROR msg="send heater state" state=OFF error="broker unreachable"`,
+				`msg="controller stopped, heater is off"`,
+			},
+		},
+		{
+			name:     "failed send at shutdown",
+			sendErrs: []error{nil, errors.New("connection lost")},
+			run: func(c *controller) {
+				c.start(t0)
+				c.stop()
+			},
+			want: []string{`level=ERROR msg="send heater off at shutdown" error="connection lost"`},
+		},
 	}
-
-	logs := h.stop(t)
-	const warning = "no temperature reading in the stale-after period, heater forced off"
-	if n := strings.Count(logs, warning); n != 1 {
-		t.Errorf("stale warning logged %d times, want 1\nlogs:\n%s", n, logs)
-	}
-}
-
-// In the tests below, a tick that must not send is followed by an event that
-// sends a different state. If the tick sent, the test sees the wrong state.
-
-func TestControlResendWaitsForInterval(t *testing.T) {
-	h := startControl(t, 5*time.Minute)
-	h.expectSent(t, thermostat.Off)
-
-	h.readings <- reading{temp: 4, at: t0}
-	h.expectSent(t, thermostat.On)
-
-	h.ticks <- t0.Add(30 * time.Second)
-	h.ticks <- t0.Add(4 * time.Minute)
-	h.readings <- reading{temp: 9, at: t0.Add(4*time.Minute + 30*time.Second)}
-	h.expectSent(t, thermostat.Off)
-
-	// The last send was at 4m30s, so a tick at 5m does not send. The tick at
-	// 9m30s does.
-	h.ticks <- t0.Add(5 * time.Minute)
-	h.readings <- reading{temp: 3, at: t0.Add(6 * time.Minute)}
-	h.expectSent(t, thermostat.On)
-	h.ticks <- t0.Add(11 * time.Minute)
-	h.expectSent(t, thermostat.On)
-
-	h.stop(t)
-}
-
-func TestControlStaleShutdownIgnoresInterval(t *testing.T) {
-	// The interval is longer than the stale-after period.
-	h := startControl(t, 2*time.Hour)
-	h.expectSent(t, thermostat.Off)
-
-	h.readings <- reading{temp: 4, at: t0}
-	h.expectSent(t, thermostat.On)
-
-	h.ticks <- t0.Add(30 * time.Second)
-	h.ticks <- t0.Add(90*time.Minute + 30*time.Second)
-	h.expectSent(t, thermostat.Off)
-
-	h.stop(t)
-}
-
-func TestControlRetriesFailedSendAtNextTick(t *testing.T) {
-	h := startControl(t, 5*time.Minute, errors.New("broker unreachable"))
-	h.expectSent(t, thermostat.Off) // fails
-
-	h.ticks <- t0.Add(30 * time.Second)
-	h.expectSent(t, thermostat.Off)
-
-	// The retry succeeded, so the next tick does not send.
-	h.ticks <- t0.Add(time.Minute)
-	h.readings <- reading{temp: 4, at: t0.Add(90 * time.Second)}
-	h.expectSent(t, thermostat.On)
-
-	h.stop(t)
-}
-
-func TestControlContinuesAfterSendError(t *testing.T) {
-	h := startControl(t, 5*time.Minute, errors.New("broker unreachable"))
-	h.expectSent(t, thermostat.Off) // fails
-
-	h.readings <- reading{temp: 4, at: t0}
-	h.expectSent(t, thermostat.On)
-
-	logs := h.stop(t)
-	if !strings.Contains(logs, `msg="send heater state" state=OFF error="broker unreachable"`) {
-		t.Errorf("send error not logged\nlogs:\n%s", logs)
-	}
-	if !strings.Contains(logs, `msg="controller stopped, heater is off"`) {
-		t.Errorf("shutdown not logged\nlogs:\n%s", logs)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			c, _, logs := newController(t, 5*time.Minute, tt.sendErrs...)
+			tt.run(c)
+			for _, w := range tt.want {
+				if n := strings.Count(logs.String(), w); n != 1 {
+					t.Errorf("log line %q appears %d times, want 1\nlogs:\n%s", w, n, logs)
+				}
+			}
+		})
 	}
 }
 
-func TestControlLogsFailedShutdownSend(t *testing.T) {
-	// The initial send succeeds. The send at shutdown fails.
-	h := startControl(t, 5*time.Minute, nil, errors.New("connection lost"))
-	h.expectSent(t, thermostat.Off)
+// TestControllerRunUsesClock makes sure that run gives each event the time
+// from now, and not the time that a tick carries.
+func TestControllerRunUsesClock(t *testing.T) {
+	c, _, _ := newController(t, 2*time.Hour)
+	sent := make(chan string, 8)
+	c.send = func(s thermostat.State) error {
+		sent <- s.String()
+		return nil
+	}
+	var clock atomic.Int64
+	clock.Store(t0.UnixNano())
+	c.now = func() time.Time { return time.Unix(0, clock.Load()).UTC() }
 
-	logs := h.stop(t)
-	if !strings.Contains(logs, `msg="send heater off at shutdown" error="connection lost"`) {
-		t.Errorf("failed shutdown send not logged\nlogs:\n%s", logs)
+	readings := make(chan reading)
+	ticks := make(chan time.Time)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		c.run(ctx, readings, ticks)
+	}()
+	defer func() {
+		cancel()
+		<-done
+	}()
+
+	expect := func(want string) {
+		t.Helper()
+		select {
+		case got := <-sent:
+			if got != want {
+				t.Fatalf("sent %s, want %s", got, want)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatalf("no send within 2s, want %s", want)
+		}
+	}
+
+	expect("OFF")
+	readings <- reading{temp: 4, at: t0}
+	expect("ON")
+
+	// The clock moves only after the send, so run has read it already.
+	clock.Store(t0.Add(91 * time.Minute).UnixNano())
+	ticks <- t0 // an old tick time: by it, the reading is still fresh
+	expect("OFF")
+
+	cancel()
+	expect("OFF")
+	<-done
+	if n := len(sent); n != 0 {
+		t.Fatalf("%d unexpected sends", n)
 	}
 }

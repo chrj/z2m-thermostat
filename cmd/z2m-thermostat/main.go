@@ -228,8 +228,14 @@ func run(logger *slog.Logger, args []string) error {
 
 	ticker := time.NewTicker(checkPeriod)
 	defer ticker.Stop()
-	c := &controller{logger: logger, th: th, interval: cfg.interval, send: publisher(client, cfg.plugTopic(), cfg.autoOff)}
-	c.run(ctx, time.Now(), readings, ticker.C)
+	c := &controller{
+		logger:   logger,
+		th:       th,
+		interval: cfg.interval,
+		send:     publisher(client, cfg.plugTopic(), cfg.autoOff),
+		now:      time.Now,
+	}
+	c.run(ctx, readings, ticker.C)
 	return stopCause(sigCtx, ctx)
 }
 

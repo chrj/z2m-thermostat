@@ -92,83 +92,111 @@ func plugCommand(s thermostat.State, autoOff time.Duration) []byte {
 // shutdown is at most this late.
 const checkPeriod = 30 * time.Second
 
-// controller switches the heater from the readings and ticks that run gets.
+// controller switches the heater from temperature readings and periodic
+// checks. Its handlers take the current time as an argument, so that tests
+// control the time. Use run to drive the handlers from channels.
 type controller struct {
 	logger *slog.Logger
 	th     *thermostat.Thermostat
 	// interval is the time between two sends of an unchanged state.
 	interval time.Duration
 	send     func(thermostat.State) error
+	// now returns the current time for run. It is time.Now outside of tests.
+	now func() time.Time
+
+	want thermostat.State
+	// fresh is true while readings arrive in time. At the start there is no
+	// reading, so fresh is false, and the first check does not log a warning.
+	fresh bool
+	// lastSent is the time of the last successful send. The zero time makes
+	// the next check send.
+	lastSent time.Time
 }
 
-// run runs the control loop until ctx ends. start is the time at which run
-// starts.
-//
-// run sends the state of the heater at the start, after each reading, and at a
-// tick when the state changed. If the state does not change, run sends it again
-// when interval passed since the last send. The repeated sends correct a lost
-// command and restart the countdown on the plug. After a failed send, run logs
-// the error and sends again at the next tick. When ctx ends, run sends Off, so
-// that a stopped controller leaves the heater off.
-func (c *controller) run(ctx context.Context, start time.Time, readings <-chan reading, ticks <-chan time.Time) {
-	want := thermostat.Off
-	// At the start there is no reading. This is not a fault, so stale starts
-	// as true and the first check does not log a warning.
-	stale := true
-	// lastSent is the time of the last successful send. The zero time makes
-	// the next tick send.
-	var lastSent time.Time
-
-	update := func(s thermostat.State, attrs ...any) bool {
-		if s == want {
-			return false
-		}
-		c.logger.Info("heater state changed", append([]any{"from", want, "to", s}, attrs...)...)
-		want = s
-		return true
-	}
-	sendAt := func(now time.Time) {
-		if err := c.send(want); err != nil {
-			c.logger.Error("send heater state", "state", want, "error", err)
-			lastSent = time.Time{}
-			return
-		}
-		lastSent = now
-	}
-
-	c.logger.Info("heater is off until the first temperature reading")
-	sendAt(start)
-
+// run drives the controller until ctx ends. It takes the time of each event
+// from now, never from a tick. A tick that waited while a send was slow
+// carries an old time.
+func (c *controller) run(ctx context.Context, readings <-chan reading, ticks <-chan time.Time) {
+	c.start(c.now())
 	for {
 		select {
 		case <-ctx.Done():
-			if err := c.send(thermostat.Off); err != nil {
-				c.logger.Error("send heater off at shutdown", "error", err)
-				return
-			}
-			c.logger.Info("controller stopped, heater is off")
+			c.stop()
 			return
-
 		case r := <-readings:
-			if stale {
-				c.logger.Info("temperature readings arrive", "temperature", r.temp)
-				stale = false
-			}
-			s := c.th.Observe(r.at, r.temp)
-			c.logger.Info("temperature reading", "temperature", r.temp, "state", s)
-			update(s, "temperature", r.temp)
-			sendAt(r.at)
-
-		case now := <-ticks:
-			s, isStale := c.th.Check(now)
-			if isStale && !stale {
-				c.logger.Warn("no temperature reading in the stale-after period, heater forced off")
-			}
-			stale = isStale
-			changed := update(s, "stale", isStale)
-			if changed || lastSent.IsZero() || now.Sub(lastSent) >= c.interval {
-				sendAt(now)
-			}
+			c.reading(c.now(), r)
+		case <-ticks:
+			c.tick(c.now())
 		}
 	}
+}
+
+// start sends Off. The heater stays off until the first reading arrives.
+func (c *controller) start(now time.Time) {
+	c.logger.Info("heater is off until the first temperature reading")
+	c.sendAt(now)
+}
+
+// reading handles a temperature reading at now and sends the new state. It
+// ignores a reading that expired while it waited in the queue.
+func (c *controller) reading(now time.Time, r reading) {
+	s, ok := c.th.Observe(now, r.at, r.temp)
+	if !ok {
+		c.logger.Warn("temperature reading expired before it was processed, ignored", "temperature", r.temp, "age", now.Sub(r.at))
+		return
+	}
+	if !c.fresh {
+		c.logger.Info("temperature readings arrive", "temperature", r.temp)
+		c.fresh = true
+	}
+	c.logger.Info("temperature reading", "temperature", r.temp, "state", s)
+	c.update(s, "temperature", r.temp)
+	c.sendAt(now)
+}
+
+// tick checks the thermostat at now. It sends the state when the state
+// changed, when the last send failed, or when interval passed since the last
+// send. The repeated sends correct a lost command and restart the countdown
+// on the plug.
+func (c *controller) tick(now time.Time) {
+	s, stale := c.th.Check(now)
+	if stale && c.fresh {
+		c.logger.Warn("no temperature reading in the stale-after period, heater forced off")
+	}
+	c.fresh = !stale
+	changed := c.update(s, "stale", stale)
+	if changed || c.lastSent.IsZero() || now.Sub(c.lastSent) >= c.interval {
+		c.sendAt(now)
+	}
+}
+
+// stop sends Off, so that a stopped controller leaves the heater off.
+func (c *controller) stop() {
+	if err := c.send(thermostat.Off); err != nil {
+		c.logger.Error("send heater off at shutdown", "error", err)
+		return
+	}
+	c.logger.Info("controller stopped, heater is off")
+}
+
+// update sets the wanted state and logs a change. It returns true when the
+// state changed.
+func (c *controller) update(s thermostat.State, attrs ...any) bool {
+	if s == c.want {
+		return false
+	}
+	c.logger.Info("heater state changed", append([]any{"from", c.want, "to", s}, attrs...)...)
+	c.want = s
+	return true
+}
+
+// sendAt sends the wanted state. A failed send is logged, and the next tick
+// sends again.
+func (c *controller) sendAt(now time.Time) {
+	if err := c.send(c.want); err != nil {
+		c.logger.Error("send heater state", "state", c.want, "error", err)
+		c.lastSent = time.Time{}
+		return
+	}
+	c.lastSent = now
 }

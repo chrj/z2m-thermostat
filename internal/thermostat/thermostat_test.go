@@ -118,9 +118,10 @@ func TestObserveHysteresis(t *testing.T) {
 				t.Fatalf("New() error = %v", err)
 			}
 			for i, temp := range tt.temps {
-				got := th.Observe(t0.Add(time.Duration(i)*time.Minute), temp)
-				if got != tt.want[i] {
-					t.Errorf("reading %d (%g °C): state = %s, want %s", i, temp, got, tt.want[i])
+				at := t0.Add(time.Duration(i) * time.Minute)
+				got, ok := th.Observe(at, at, temp)
+				if got != tt.want[i] || !ok {
+					t.Errorf("reading %d (%g °C): Observe() = (%s, %t), want (%s, true)", i, temp, got, ok, tt.want[i])
 				}
 			}
 		})
@@ -177,7 +178,8 @@ func TestCheckStaleness(t *testing.T) {
 				t.Fatalf("New() error = %v", err)
 			}
 			for i, temp := range tt.readings {
-				th.Observe(t0.Add(time.Duration(i)*time.Minute), temp)
+				at := t0.Add(time.Duration(i) * time.Minute)
+				th.Observe(at, at, temp)
 			}
 			gotState, gotStale := th.Check(t0.Add(tt.checkAt))
 			if gotState != tt.wantState || gotStale != tt.wantStale {
@@ -192,21 +194,50 @@ func TestReadingAfterStaleResumesHysteresis(t *testing.T) {
 	if err != nil {
 		t.Fatalf("New() error = %v", err)
 	}
-	th.Observe(t0, 4)
+	th.Observe(t0, t0, 4)
 	if s, stale := th.Check(t0.Add(2 * time.Hour)); s != Off || !stale {
 		t.Fatalf("Check() after 2h = (%s, %t), want (OFF, true)", s, stale)
 	}
 
 	// Between the thresholds, the state stays at the forced Off. It does not
 	// go back to the On from before the gap.
-	if got := th.Observe(t0.Add(2*time.Hour+time.Minute), 6); got != Off {
+	at := t0.Add(2*time.Hour + time.Minute)
+	if got, _ := th.Observe(at, at, 6); got != Off {
 		t.Errorf("Observe(6) after stale = %s, want OFF", got)
 	}
-	if got := th.Observe(t0.Add(2*time.Hour+2*time.Minute), 4.5); got != On {
+	at = t0.Add(2*time.Hour + 2*time.Minute)
+	if got, _ := th.Observe(at, at, 4.5); got != On {
 		t.Errorf("Observe(4.5) after stale = %s, want ON", got)
 	}
 	if s, stale := th.Check(t0.Add(2*time.Hour + 3*time.Minute)); s != On || stale {
 		t.Errorf("Check() after new reading = (%s, %t), want (ON, false)", s, stale)
+	}
+}
+
+func TestObserveIgnoresExpiredReading(t *testing.T) {
+	th, err := New(testConfig())
+	if err != nil {
+		t.Fatalf("New() error = %v", err)
+	}
+	th.Observe(t0, t0, 4)
+	if s, stale := th.Check(t0.Add(91 * time.Minute)); s != Off || !stale {
+		t.Fatalf("Check() at 91m = (%s, %t), want (OFF, true)", s, stale)
+	}
+
+	// A cold reading that arrived at 1m and waited in a queue until 91m10s
+	// is 90m10s old. It must not switch the heater on.
+	if s, ok := th.Observe(t0.Add(91*time.Minute+10*time.Second), t0.Add(time.Minute), 3); s != Off || ok {
+		t.Errorf("Observe(expired) = (%s, %t), want (OFF, false)", s, ok)
+	}
+	// The expired reading does not count as a reading, so the state stays
+	// stale.
+	if s, stale := th.Check(t0.Add(91*time.Minute + 20*time.Second)); s != Off || !stale {
+		t.Errorf("Check() after expired reading = (%s, %t), want (OFF, true)", s, stale)
+	}
+
+	// A reading exactly StaleAfter old is not expired, the same as in Check.
+	if s, ok := th.Observe(t0.Add(92*time.Minute), t0.Add(2*time.Minute), 3); s != On || !ok {
+		t.Errorf("Observe(at the limit) = (%s, %t), want (ON, true)", s, ok)
 	}
 }
 
