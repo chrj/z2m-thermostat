@@ -15,7 +15,9 @@ The controller subscribes to the topic of the sensor, for example
   (hysteresis) prevents fast on-off cycles of the plug relay.
 
 The controller sends the state to `zigbee2mqtt/<plug>/set` after each reading
-and after each `-interval`. The repeated sends correct a lost command.
+and after each change of state. If the state does not change, the controller
+sends it again when `-interval` passed since the last send. The repeated sends
+correct a lost command.
 
 ## Failsafes
 
@@ -24,12 +26,17 @@ these failsafes:
 
 - **Start:** The heater is off until the first reading arrives.
 - **No readings:** If no reading arrives in the `-stale-after` period, the
-  heater switches off. This period must be longer than the maximum report
-  interval of the sensor.
+  heater switches off. The controller checks this every 30 seconds. This period
+  must be longer than the maximum report interval of the sensor.
+- **Retained messages:** The controller ignores retained sensor messages. A
+  retained message has no time of measurement, so it can be hours old.
 - **Bad readings:** The controller ignores temperatures less than -50 °C or
   more than 100 °C. A sensor fault can cause such values.
 - **Stop:** When the controller gets SIGTERM or SIGINT, it switches the heater
   off.
+- **Rejected subscription:** If the broker rejects the subscription to the
+  sensor topic, the controller stops with an error. The container restart
+  policy then starts it again.
 - **Countdown on the plug:** With `-auto-off`, each ON command also sends
   `countdown_to_turn_off` to the plug. Each new command starts the countdown
   again. If the controller, the broker, or zigbee2mqtt stops, the plug
@@ -48,14 +55,14 @@ frontend. To use the plug for a different device, set
 |---|---|---|
 | `-sensor` | (required) | Friendly name of the temperature sensor. |
 | `-plug` | (required) | Friendly name of the plug that powers the heater. |
-| `-on` | (required) | Switch the heater on at or below this temperature in °C. |
-| `-off` | (required) | Switch the heater off at or above this temperature in °C. |
+| `-on` | (required) | Switch the heater on at or below this temperature in °C. Must be from -50 to 100. |
+| `-off` | (required) | Switch the heater off at or above this temperature in °C. Must be from -50 to 100. |
 | `-broker` | `tcp://mqtt:1883` | MQTT broker URL. |
 | `-client-id` | `z2m-thermostat` | MQTT client ID. Each running controller needs a different ID. |
 | `-base-topic` | `zigbee2mqtt` | zigbee2mqtt base topic. |
-| `-stale-after` | `90m` | Switch the heater off when the last reading is older than this. |
-| `-interval` | `5m` | Time between two sends of the heater state. |
-| `-auto-off` | `0` (off) | Countdown for the plug, sent with each ON command. Must be longer than `-interval`. |
+| `-stale-after` | `90m` | Switch the heater off when the last reading is older than this. Must be at least `1m`. |
+| `-interval` | `5m` | Time between two sends of an unchanged state. Must be at least `30s`. |
+| `-auto-off` | `0` (off) | Countdown for the plug, sent with each ON command. Must be longer than `-interval` plus 30 seconds. |
 
 The defaults of `-stale-after` and `-interval` fit a sensor that reports at
 least one time each hour. Use an `-auto-off` of three times the `-interval`.
