@@ -1,0 +1,135 @@
+package main
+
+import (
+	"errors"
+	"flag"
+	"io"
+	"testing"
+	"time"
+)
+
+func TestParseFlags(t *testing.T) {
+	required := []string{"-sensor", "garage", "-plug", "garage-heater", "-on", "5", "-off", "8"}
+	with := func(extra ...string) []string {
+		return append(append([]string{}, required...), extra...)
+	}
+
+	tests := []struct {
+		name    string
+		args    []string
+		want    config
+		wantErr string
+	}{
+		{
+			name: "required flags and defaults",
+			args: required,
+			want: config{
+				broker:     "tcp://mqtt:1883",
+				clientID:   "z2m-thermostat",
+				baseTopic:  "zigbee2mqtt",
+				sensor:     "garage",
+				plug:       "garage-heater",
+				onAt:       5,
+				offAt:      8,
+				staleAfter: 90 * time.Minute,
+				interval:   5 * time.Minute,
+			},
+		},
+		{
+			name: "all flags",
+			args: with("-broker", "tcp://10.0.0.1:1883", "-client-id", "heater-2", "-base-topic", "z2m",
+				"-stale-after", "20m", "-interval", "1m", "-auto-off", "15m"),
+			want: config{
+				broker:     "tcp://10.0.0.1:1883",
+				clientID:   "heater-2",
+				baseTopic:  "z2m",
+				sensor:     "garage",
+				plug:       "garage-heater",
+				onAt:       5,
+				offAt:      8,
+				staleAfter: 20 * time.Minute,
+				interval:   time.Minute,
+				autoOff:    15 * time.Minute,
+			},
+		},
+		{
+			name:    "missing on",
+			args:    []string{"-sensor", "garage", "-plug", "garage-heater", "-off", "8"},
+			wantErr: "flag -on is required, run with -h for a description",
+		},
+		{
+			name:    "missing sensor",
+			args:    []string{"-plug", "garage-heater", "-on", "5", "-off", "8"},
+			wantErr: "flag -sensor is required, run with -h for a description",
+		},
+		{
+			name:    "wildcard in sensor",
+			args:    []string{"-sensor", "+", "-plug", "garage-heater", "-on", "5", "-off", "8"},
+			wantErr: `flag -sensor ("+") must not be empty and must not contain the MQTT wildcards + or #`,
+		},
+		{
+			name:    "empty plug",
+			args:    []string{"-sensor", "garage", "-plug", "", "-on", "5", "-off", "8"},
+			wantErr: `flag -plug ("") must not be empty and must not contain the MQTT wildcards + or #`,
+		},
+		{
+			name:    "zero interval",
+			args:    with("-interval", "0s"),
+			wantErr: "flag -interval (0s) must be more than zero",
+		},
+		{
+			name:    "auto-off not longer than interval",
+			args:    with("-auto-off", "5m"),
+			wantErr: "flag -auto-off (5m0s) must be longer than -interval (5m0s), so that each new countdown starts before the last one ends",
+		},
+		{
+			name:    "negative auto-off",
+			args:    with("-auto-off", "-1m"),
+			wantErr: "flag -auto-off (-1m0s) must not be negative, use 0 to disable it",
+		},
+		{
+			name:    "fractional auto-off",
+			args:    with("-auto-off", "900.5s"),
+			wantErr: "flag -auto-off (15m0.5s) must be whole seconds",
+		},
+		{
+			name:    "auto-off longer than the plug accepts",
+			args:    with("-auto-off", "19h"),
+			wantErr: "flag -auto-off (19h0m0s) must be at most 18h12m15s, the longest countdown of the plug",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := parseFlags(tt.args, io.Discard)
+			if tt.wantErr != "" {
+				if err == nil || err.Error() != tt.wantErr {
+					t.Fatalf("parseFlags() error = %v, want %q", err, tt.wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("parseFlags() error = %v", err)
+			}
+			if got != tt.want {
+				t.Errorf("parseFlags() =\n%+v\nwant\n%+v", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestParseFlagsHelp(t *testing.T) {
+	_, err := parseFlags([]string{"-h"}, io.Discard)
+	if !errors.Is(err, flag.ErrHelp) {
+		t.Errorf("parseFlags(-h) error = %v, want flag.ErrHelp", err)
+	}
+}
+
+func TestTopics(t *testing.T) {
+	c := config{baseTopic: "zigbee2mqtt", sensor: "garage", plug: "garage-heater"}
+	if got := c.sensorTopic(); got != "zigbee2mqtt/garage" {
+		t.Errorf("sensorTopic() = %q, want %q", got, "zigbee2mqtt/garage")
+	}
+	if got := c.plugTopic(); got != "zigbee2mqtt/garage-heater/set" {
+		t.Errorf("plugTopic() = %q, want %q", got, "zigbee2mqtt/garage-heater/set")
+	}
+}
