@@ -2,6 +2,7 @@ package thermostat
 
 import (
 	"errors"
+	"math"
 	"testing"
 	"time"
 )
@@ -32,6 +33,26 @@ func TestNewRejectsInvalidConfig(t *testing.T) {
 			name:   "zero config",
 			cfg:    Config{},
 			reason: "on temperature (0) must be lower than off temperature (0)",
+		},
+		{
+			name:   "NaN off",
+			cfg:    Config{OnAt: 5, OffAt: math.NaN(), StaleAfter: time.Minute},
+			reason: "off temperature (NaN) must be a finite number",
+		},
+		{
+			name:   "infinite off",
+			cfg:    Config{OnAt: 5, OffAt: math.Inf(1), StaleAfter: time.Minute},
+			reason: "off temperature (+Inf) must be a finite number",
+		},
+		{
+			name:   "NaN on",
+			cfg:    Config{OnAt: math.NaN(), OffAt: 8, StaleAfter: time.Minute},
+			reason: "on temperature (NaN) must be a finite number",
+		},
+		{
+			name:   "negative infinite on",
+			cfg:    Config{OnAt: math.Inf(-1), OffAt: 8, StaleAfter: time.Minute},
+			reason: "on temperature (-Inf) must be a finite number",
 		},
 		{
 			name:   "no stale duration",

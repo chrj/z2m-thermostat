@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math"
 	"os"
 	"os/signal"
 	"strings"
@@ -86,6 +87,11 @@ func parseFlags(args []string, output io.Writer) (config, error) {
 	for name, v := range map[string]string{"sensor": c.sensor, "plug": c.plug, "base-topic": c.baseTopic} {
 		if v == "" || strings.ContainsAny(v, "+#") {
 			return config{}, fmt.Errorf("flag -%s (%q) must not be empty and must not contain the MQTT wildcards + or #", name, v)
+		}
+	}
+	for name, v := range map[string]float64{"on": c.onAt, "off": c.offAt} {
+		if math.IsNaN(v) || v < minPlausibleTemp || v > maxPlausibleTemp {
+			return config{}, fmt.Errorf("flag -%s (%g) must be between %g and %g °C, the plausible range of a sensor", name, v, minPlausibleTemp, maxPlausibleTemp)
 		}
 	}
 	if c.interval <= 0 {

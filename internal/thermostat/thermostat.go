@@ -4,6 +4,7 @@ package thermostat
 
 import (
 	"fmt"
+	"math"
 	"time"
 )
 
@@ -45,6 +46,14 @@ func (e *ConfigError) Error() string {
 
 // Validate returns a *ConfigError when a value is not valid.
 func (c Config) Validate() error {
+	// NaN fails every comparison, and an infinite OffAt is never reached. With
+	// such a value the heater does not switch off at a high temperature.
+	if !finite(c.OnAt) {
+		return &ConfigError{Reason: fmt.Sprintf("on temperature (%g) must be a finite number", c.OnAt)}
+	}
+	if !finite(c.OffAt) {
+		return &ConfigError{Reason: fmt.Sprintf("off temperature (%g) must be a finite number", c.OffAt)}
+	}
 	if c.OnAt >= c.OffAt {
 		return &ConfigError{Reason: fmt.Sprintf("on temperature (%g) must be lower than off temperature (%g)", c.OnAt, c.OffAt)}
 	}
@@ -52,6 +61,10 @@ func (c Config) Validate() error {
 		return &ConfigError{Reason: fmt.Sprintf("stale-after duration (%s) must be more than zero", c.StaleAfter)}
 	}
 	return nil
+}
+
+func finite(v float64) bool {
+	return !math.IsNaN(v) && !math.IsInf(v, 0)
 }
 
 // Thermostat holds the state of the heater between readings. Use New to make

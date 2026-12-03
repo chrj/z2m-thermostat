@@ -73,6 +73,21 @@ func TestParseFlags(t *testing.T) {
 			wantErr: `flag -plug ("") must not be empty and must not contain the MQTT wildcards + or #`,
 		},
 		{
+			name:    "NaN off",
+			args:    []string{"-sensor", "garage", "-plug", "garage-heater", "-on", "5", "-off", "NaN"},
+			wantErr: "flag -off (NaN) must be between -50 and 100 °C, the plausible range of a sensor",
+		},
+		{
+			name:    "infinite off",
+			args:    []string{"-sensor", "garage", "-plug", "garage-heater", "-on", "5", "-off", "+Inf"},
+			wantErr: "flag -off (+Inf) must be between -50 and 100 °C, the plausible range of a sensor",
+		},
+		{
+			name:    "on below the plausible range",
+			args:    []string{"-sensor", "garage", "-plug", "garage-heater", "-on", "-60", "-off", "8"},
+			wantErr: "flag -on (-60) must be between -50 and 100 °C, the plausible range of a sensor",
+		},
+		{
 			name:    "zero interval",
 			args:    with("-interval", "0s"),
 			wantErr: "flag -interval (0s) must be more than zero",
