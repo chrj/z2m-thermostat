@@ -151,19 +151,22 @@ func run(logger *slog.Logger, args []string) error {
 	// hour, so the buffer is never full in normal operation.
 	readings := make(chan reading, 16)
 	onMessage := func(_ mqtt.Client, m mqtt.Message) {
-		temp, err := parseTemperature(m.Payload())
-		if errors.Is(err, errNoTemperature) {
+		r, err := sensorReading(m.Payload(), m.Retained(), time.Now())
+		switch {
+		case errors.Is(err, errNoTemperature):
 			logger.Debug("sensor message has no temperature", "topic", m.Topic())
 			return
-		}
-		if err != nil {
+		case errors.Is(err, errRetained):
+			logger.Info("retained sensor message ignored, its age is not known", "topic", m.Topic())
+			return
+		case err != nil:
 			logger.Warn("sensor message ignored", "topic", m.Topic(), "error", err)
 			return
 		}
 		select {
-		case readings <- reading{temp: temp, at: time.Now()}:
+		case readings <- r:
 		default:
-			logger.Warn("temperature reading dropped, the controller is busy", "topic", m.Topic(), "temperature", temp)
+			logger.Warn("temperature reading dropped, the controller is busy", "topic", m.Topic(), "temperature", r.temp)
 		}
 	}
 

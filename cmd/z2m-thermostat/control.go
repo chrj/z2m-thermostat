@@ -23,6 +23,11 @@ const (
 // zigbee2mqtt sends such messages for availability and other events.
 var errNoTemperature = errors.New("sensor message has no temperature")
 
+// errRetained means that a sensor message is a retained message. A retained
+// message has no time of measurement. It can be hours old, so it is not a
+// reading.
+var errRetained = errors.New("sensor message is retained, its age is not known")
+
 // TemperatureError tells why a temperature from the sensor is not usable.
 type TemperatureError struct {
 	Value  float64
@@ -59,6 +64,18 @@ func parseTemperature(payload []byte) (float64, error) {
 		}
 	}
 	return t, nil
+}
+
+// sensorReading returns the reading in a sensor message that arrived at now.
+func sensorReading(payload []byte, retained bool, now time.Time) (reading, error) {
+	if retained {
+		return reading{}, errRetained
+	}
+	temp, err := parseTemperature(payload)
+	if err != nil {
+		return reading{}, err
+	}
+	return reading{temp: temp, at: now}, nil
 }
 
 // plugCommand returns the zigbee2mqtt set payload for the plug. When autoOff

@@ -89,6 +89,44 @@ func TestParseTemperatureErrorTypes(t *testing.T) {
 	}
 }
 
+func TestSensorReading(t *testing.T) {
+	tests := []struct {
+		name     string
+		payload  string
+		retained bool
+		want     reading
+		wantErr  error
+	}{
+		{
+			name:    "live message",
+			payload: `{"temperature":4.2}`,
+			want:    reading{temp: 4.2, at: t0},
+		},
+		{
+			name:     "retained message is not a reading",
+			payload:  `{"temperature":4.2}`,
+			retained: true,
+			wantErr:  errRetained,
+		},
+		{
+			name:    "message without temperature",
+			payload: `{"linkquality":152}`,
+			wantErr: errNoTemperature,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := sensorReading([]byte(tt.payload), tt.retained, t0)
+			if !errors.Is(err, tt.wantErr) {
+				t.Fatalf("sensorReading() error = %v, want %v", err, tt.wantErr)
+			}
+			if got != tt.want {
+				t.Errorf("sensorReading() = %+v, want %+v", got, tt.want)
+			}
+		})
+	}
+}
+
 func TestPlugCommand(t *testing.T) {
 	tests := []struct {
 		name    string
