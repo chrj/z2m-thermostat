@@ -34,6 +34,9 @@ func TestParseFlags(t *testing.T) {
 				baseTopic:  "zigbee2mqtt",
 				sensor:     "garage",
 				plug:       "garage-heater",
+				property:   "temperature",
+				min:        -50,
+				max:        100,
 				onAt:       5,
 				offAt:      8,
 				staleAfter: 90 * time.Minute,
@@ -43,6 +46,7 @@ func TestParseFlags(t *testing.T) {
 		{
 			name: "all flags",
 			args: with("-broker", "tcp://10.0.0.1:1883", "-client-id", "heater-2", "-base-topic", "z2m",
+				"-property", "humidity", "-min", "0", "-max", "95",
 				"-stale-after", "20m", "-interval", "1m", "-auto-off", "15m"),
 			want: config{
 				broker:     "tcp://10.0.0.1:1883",
@@ -50,6 +54,9 @@ func TestParseFlags(t *testing.T) {
 				baseTopic:  "z2m",
 				sensor:     "garage",
 				plug:       "garage-heater",
+				property:   "humidity",
+				min:        0,
+				max:        95,
 				onAt:       5,
 				offAt:      8,
 				staleAfter: 20 * time.Minute,
@@ -80,17 +87,37 @@ func TestParseFlags(t *testing.T) {
 		{
 			name:    "NaN off",
 			args:    []string{"-sensor", "garage", "-plug", "garage-heater", "-on", "5", "-off", "NaN"},
-			wantErr: "flag -off (NaN) must be between -50 and 100 °C, the plausible range of a sensor",
+			wantErr: "flag -off (NaN) must be from -min (-50) to -max (100), the plausible range of the sensor",
 		},
 		{
 			name:    "infinite off",
 			args:    []string{"-sensor", "garage", "-plug", "garage-heater", "-on", "5", "-off", "+Inf"},
-			wantErr: "flag -off (+Inf) must be between -50 and 100 °C, the plausible range of a sensor",
+			wantErr: "flag -off (+Inf) must be from -min (-50) to -max (100), the plausible range of the sensor",
 		},
 		{
 			name:    "on below the plausible range",
 			args:    []string{"-sensor", "garage", "-plug", "garage-heater", "-on", "-60", "-off", "8"},
-			wantErr: "flag -on (-60) must be between -50 and 100 °C, the plausible range of a sensor",
+			wantErr: "flag -on (-60) must be from -min (-50) to -max (100), the plausible range of the sensor",
+		},
+		{
+			name:    "on outside a custom range",
+			args:    []string{"-sensor", "basement", "-plug", "dehumidifier", "-property", "humidity", "-min", "0", "-max", "100", "-on", "60", "-off", "-5"},
+			wantErr: "flag -off (-5) must be from -min (0) to -max (100), the plausible range of the sensor",
+		},
+		{
+			name:    "empty property",
+			args:    with("-property", ""),
+			wantErr: "flag -property must not be empty, use the name of a numeric property of the sensor, for example temperature",
+		},
+		{
+			name:    "min not less than max",
+			args:    with("-min", "100", "-max", "0"),
+			wantErr: "flag -min (100) must be less than -max (0), and both must be finite numbers",
+		},
+		{
+			name:    "infinite max",
+			args:    with("-max", "+Inf"),
+			wantErr: "flag -min (-50) must be less than -max (+Inf), and both must be finite numbers",
 		},
 		{
 			name:    "zero interval",

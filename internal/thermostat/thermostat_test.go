@@ -22,37 +22,32 @@ func TestNewRejectsInvalidConfig(t *testing.T) {
 		{
 			name:   "on equals off",
 			cfg:    Config{OnAt: 5, OffAt: 5, StaleAfter: time.Minute},
-			reason: "on temperature (5) must be lower than off temperature (5)",
-		},
-		{
-			name:   "on above off",
-			cfg:    Config{OnAt: 8, OffAt: 5, StaleAfter: time.Minute},
-			reason: "on temperature (8) must be lower than off temperature (5)",
+			reason: "on value (5) and off value (5) must be different",
 		},
 		{
 			name:   "zero config",
 			cfg:    Config{},
-			reason: "on temperature (0) must be lower than off temperature (0)",
+			reason: "on value (0) and off value (0) must be different",
 		},
 		{
 			name:   "NaN off",
 			cfg:    Config{OnAt: 5, OffAt: math.NaN(), StaleAfter: time.Minute},
-			reason: "off temperature (NaN) must be a finite number",
+			reason: "off value (NaN) must be a finite number",
 		},
 		{
 			name:   "infinite off",
 			cfg:    Config{OnAt: 5, OffAt: math.Inf(1), StaleAfter: time.Minute},
-			reason: "off temperature (+Inf) must be a finite number",
+			reason: "off value (+Inf) must be a finite number",
 		},
 		{
 			name:   "NaN on",
 			cfg:    Config{OnAt: math.NaN(), OffAt: 8, StaleAfter: time.Minute},
-			reason: "on temperature (NaN) must be a finite number",
+			reason: "on value (NaN) must be a finite number",
 		},
 		{
 			name:   "negative infinite on",
 			cfg:    Config{OnAt: math.Inf(-1), OffAt: 8, StaleAfter: time.Minute},
-			reason: "on temperature (-Inf) must be a finite number",
+			reason: "on value (-Inf) must be a finite number",
 		},
 		{
 			name:   "no stale duration",
@@ -75,53 +70,85 @@ func TestNewRejectsInvalidConfig(t *testing.T) {
 }
 
 func TestObserveHysteresis(t *testing.T) {
+	// highOn switches on when the value is high, for example for a
+	// dehumidifier: on at 60 %, off at 50 %.
+	highOn := Config{OnAt: 60, OffAt: 50, StaleAfter: 90 * time.Minute}
 	tests := []struct {
-		name  string
-		temps []float64
-		want  []State
+		name   string
+		cfg    Config // testConfig() when zero
+		values []float64
+		want   []State
 	}{
 		{
-			name:  "starts off between thresholds",
-			temps: []float64{6.5},
-			want:  []State{Off},
+			name:   "starts off between thresholds",
+			values: []float64{6.5},
+			want:   []State{Off},
 		},
 		{
-			name:  "switches on at the on threshold",
-			temps: []float64{5},
-			want:  []State{On},
+			name:   "switches on at the on threshold",
+			values: []float64{5},
+			want:   []State{On},
 		},
 		{
-			name:  "switches off at the off threshold",
-			temps: []float64{4, 8},
-			want:  []State{On, Off},
+			name:   "switches off at the off threshold",
+			values: []float64{4, 8},
+			want:   []State{On, Off},
 		},
 		{
-			name:  "stays on while warming between thresholds",
-			temps: []float64{4.9, 5.5, 6.8, 7.9, 8.1},
-			want:  []State{On, On, On, On, Off},
+			name:   "stays on while warming between thresholds",
+			values: []float64{4.9, 5.5, 6.8, 7.9, 8.1},
+			want:   []State{On, On, On, On, Off},
 		},
 		{
-			name:  "stays off while cooling between thresholds",
-			temps: []float64{9, 7.9, 6, 5.1, 5},
-			want:  []State{Off, Off, Off, Off, On},
+			name:   "stays off while cooling between thresholds",
+			values: []float64{9, 7.9, 6, 5.1, 5},
+			want:   []State{Off, Off, Off, Off, On},
 		},
 		{
-			name:  "below freezing switches on",
-			temps: []float64{-12.5},
-			want:  []State{On},
+			name:   "below freezing switches on",
+			values: []float64{-12.5},
+			want:   []State{On},
+		},
+		{
+			name:   "high-on starts off between thresholds",
+			cfg:    highOn,
+			values: []float64{55},
+			want:   []State{Off},
+		},
+		{
+			name:   "high-on switches on at the on threshold",
+			cfg:    highOn,
+			values: []float64{60},
+			want:   []State{On},
+		},
+		{
+			name:   "high-on stays on while drying between thresholds",
+			cfg:    highOn,
+			values: []float64{61, 58, 51, 50.5, 50},
+			want:   []State{On, On, On, On, Off},
+		},
+		{
+			name:   "high-on stays off while the value rises between thresholds",
+			cfg:    highOn,
+			values: []float64{45, 50.1, 55, 59.9, 60},
+			want:   []State{Off, Off, Off, Off, On},
 		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			th, err := New(testConfig())
+			cfg := tt.cfg
+			if cfg == (Config{}) {
+				cfg = testConfig()
+			}
+			th, err := New(cfg)
 			if err != nil {
 				t.Fatalf("New() error = %v", err)
 			}
-			for i, temp := range tt.temps {
+			for i, v := range tt.values {
 				at := t0.Add(time.Duration(i) * time.Minute)
-				got, ok := th.Observe(at, at, temp)
+				got, ok := th.Observe(at, at, v)
 				if got != tt.want[i] || !ok {
-					t.Errorf("reading %d (%g °C): Observe() = (%s, %t), want (%s, true)", i, temp, got, ok, tt.want[i])
+					t.Errorf("reading %d (%g): Observe() = (%s, %t), want (%s, true)", i, v, got, ok, tt.want[i])
 				}
 			}
 		})
@@ -264,6 +291,22 @@ func TestObserveAfterGapStartsFromOff(t *testing.T) {
 				t.Errorf("Observe(6) after %s = (%s, %t), want (%s, true)", tt.gap, s, ok, tt.want)
 			}
 		})
+	}
+}
+
+func TestConfigString(t *testing.T) {
+	tests := []struct {
+		cfg  Config
+		want string
+	}{
+		{cfg: Config{OnAt: 5, OffAt: 8}, want: "on at or below 5, off at or above 8"},
+		{cfg: Config{OnAt: 60, OffAt: 50}, want: "on at or above 60, off at or below 50"},
+		{cfg: Config{OnAt: -2.5, OffAt: 0.5}, want: "on at or below -2.5, off at or above 0.5"},
+	}
+	for _, tt := range tests {
+		if got := tt.cfg.String(); got != tt.want {
+			t.Errorf("Config%+v.String() = %q, want %q", tt.cfg, got, tt.want)
+		}
 	}
 }
 

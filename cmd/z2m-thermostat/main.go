@@ -1,5 +1,5 @@
-// Command z2m-thermostat switches a zigbee2mqtt plug on and off from the
-// readings of a zigbee2mqtt temperature sensor.
+// Command z2m-thermostat switches a zigbee2mqtt plug on and off from a numeric
+// value of a zigbee2mqtt sensor, for example a temperature or a humidity.
 package main
 
 import (
@@ -42,6 +42,9 @@ type config struct {
 	baseTopic  string
 	sensor     string
 	plug       string
+	property   string
+	min        float64
+	max        float64
 	onAt       float64
 	offAt      float64
 	staleAfter time.Duration
@@ -70,12 +73,15 @@ func parseFlags(args []string, output io.Writer) (config, error) {
 	fs.StringVar(&c.broker, "broker", "tcp://mqtt:1883", "MQTT broker URL")
 	fs.StringVar(&c.clientID, "client-id", "z2m-thermostat", "MQTT client ID, unique for each running controller")
 	fs.StringVar(&c.baseTopic, "base-topic", "zigbee2mqtt", "zigbee2mqtt base topic")
-	fs.StringVar(&c.sensor, "sensor", "", "friendly name of the temperature sensor (required)")
-	fs.StringVar(&c.plug, "plug", "", "friendly name of the plug that powers the heater (required)")
-	fs.Float64Var(&c.onAt, "on", 0, "switch the heater on at or below this temperature in °C (required)")
-	fs.Float64Var(&c.offAt, "off", 0, "switch the heater off at or above this temperature in °C (required)")
-	fs.DurationVar(&c.staleAfter, "stale-after", 90*time.Minute, "switch the heater off when the last reading is older than this")
-	fs.DurationVar(&c.interval, "interval", 5*time.Minute, "time between two sends of an unchanged heater state")
+	fs.StringVar(&c.sensor, "sensor", "", "friendly name of the sensor (required)")
+	fs.StringVar(&c.plug, "plug", "", "friendly name of the plug (required)")
+	fs.StringVar(&c.property, "property", "temperature", "numeric property of the sensor to read, for example temperature or humidity")
+	fs.Float64Var(&c.min, "min", -50, "lowest plausible value; a lower value is a sensor fault")
+	fs.Float64Var(&c.max, "max", 100, "highest plausible value; a higher value is a sensor fault")
+	fs.Float64Var(&c.onAt, "on", 0, "switch the plug on when the value gets to this (required)")
+	fs.Float64Var(&c.offAt, "off", 0, "switch the plug off when the value gets to this (required)")
+	fs.DurationVar(&c.staleAfter, "stale-after", 90*time.Minute, "switch the plug off when the last reading is older than this")
+	fs.DurationVar(&c.interval, "interval", 5*time.Minute, "time between two sends of an unchanged plug state")
 	fs.DurationVar(&c.autoOff, "auto-off", 0, "countdown_to_turn_off sent with each ON command (0 disables it)")
 	if err := fs.Parse(args); err != nil {
 		return config{}, err
@@ -93,9 +99,15 @@ func parseFlags(args []string, output io.Writer) (config, error) {
 			return config{}, fmt.Errorf("flag -%s (%q) must not be empty and must not contain the MQTT wildcards + or #", name, v)
 		}
 	}
+	if c.property == "" {
+		return config{}, errors.New("flag -property must not be empty, use the name of a numeric property of the sensor, for example temperature")
+	}
+	if math.IsNaN(c.min) || math.IsNaN(c.max) || math.IsInf(c.min, 0) || math.IsInf(c.max, 0) || c.min >= c.max {
+		return config{}, fmt.Errorf("flag -min (%g) must be less than -max (%g), and both must be finite numbers", c.min, c.max)
+	}
 	for name, v := range map[string]float64{"on": c.onAt, "off": c.offAt} {
-		if math.IsNaN(v) || v < minPlausibleTemp || v > maxPlausibleTemp {
-			return config{}, fmt.Errorf("flag -%s (%g) must be between %g and %g °C, the plausible range of a sensor", name, v, minPlausibleTemp, maxPlausibleTemp)
+		if math.IsNaN(v) || v < c.min || v > c.max {
+			return config{}, fmt.Errorf("flag -%s (%g) must be from -min (%g) to -max (%g), the plausible range of the sensor", name, v, c.min, c.max)
 		}
 	}
 	if c.interval < checkPeriod {
@@ -133,10 +145,12 @@ func run(logger *slog.Logger, args []string) error {
 	if err != nil {
 		return err
 	}
-	th, err := thermostat.New(thermostat.Config{OnAt: cfg.onAt, OffAt: cfg.offAt, StaleAfter: cfg.staleAfter})
+	thCfg := thermostat.Config{OnAt: cfg.onAt, OffAt: cfg.offAt, StaleAfter: cfg.staleAfter}
+	th, err := thermostat.New(thCfg)
 	if err != nil {
 		return err
 	}
+	sens := sensor{property: cfg.property, min: cfg.min, max: cfg.max}
 
 	sigCtx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -149,8 +163,10 @@ func run(logger *slog.Logger, args []string) error {
 		"broker", cfg.broker,
 		"sensor_topic", cfg.sensorTopic(),
 		"plug_topic", cfg.plugTopic(),
-		"on_at", cfg.onAt,
-		"off_at", cfg.offAt,
+		"property", cfg.property,
+		"rule", thCfg.String(),
+		"plausible_min", cfg.min,
+		"plausible_max", cfg.max,
 		"stale_after", cfg.staleAfter,
 		"interval", cfg.interval,
 		"auto_off", cfg.autoOff,
@@ -160,10 +176,10 @@ func run(logger *slog.Logger, args []string) error {
 	// hour, so the buffer is never full in normal operation.
 	readings := make(chan reading, 16)
 	onMessage := func(_ mqtt.Client, m mqtt.Message) {
-		r, err := sensorReading(m.Payload(), m.Retained(), time.Now())
+		r, err := sens.reading(m.Payload(), m.Retained(), time.Now())
 		switch {
-		case errors.Is(err, errNoTemperature):
-			logger.Debug("sensor message has no temperature", "topic", m.Topic())
+		case errors.Is(err, errNoValue):
+			logger.Debug("sensor message has no value for the property", "topic", m.Topic(), "property", cfg.property)
 			return
 		case errors.Is(err, errRetained):
 			logger.Info("retained sensor message ignored, its age is not known", "topic", m.Topic())
@@ -175,7 +191,7 @@ func run(logger *slog.Logger, args []string) error {
 		select {
 		case readings <- r:
 		default:
-			logger.Warn("temperature reading dropped, the controller is busy", "topic", m.Topic(), "temperature", r.temp)
+			logger.Warn("reading dropped, the controller is busy", "topic", m.Topic(), "value", r.value)
 		}
 	}
 
