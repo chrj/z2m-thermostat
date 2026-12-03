@@ -138,11 +138,17 @@ func (c *controller) start(now time.Time) {
 }
 
 // reading handles a temperature reading at now and sends the new state. It
-// ignores a reading that expired while it waited in the queue.
+// runs the stale check first, so that after a gap the result is the same
+// whether a tick or a reading comes first. It ignores a reading that expired
+// while it waited in the queue.
 func (c *controller) reading(now time.Time, r reading) {
+	changed := c.checkStale(now)
 	s, ok := c.th.Observe(now, r.at, r.temp)
 	if !ok {
 		c.logger.Warn("temperature reading expired before it was processed, ignored", "temperature", r.temp, "age", now.Sub(r.at))
+		if changed {
+			c.sendAt(now)
+		}
 		return
 	}
 	if !c.fresh {
@@ -159,15 +165,22 @@ func (c *controller) reading(now time.Time, r reading) {
 // send. The repeated sends correct a lost command and restart the countdown
 // on the plug.
 func (c *controller) tick(now time.Time) {
+	changed := c.checkStale(now)
+	if changed || c.lastSent.IsZero() || now.Sub(c.lastSent) >= c.interval {
+		c.sendAt(now)
+	}
+}
+
+// checkStale runs the stale check of the thermostat at now. It logs the start
+// of a gap in the readings and updates the wanted state. It returns true when
+// the state changed.
+func (c *controller) checkStale(now time.Time) bool {
 	s, stale := c.th.Check(now)
 	if stale && c.fresh {
 		c.logger.Warn("no temperature reading in the stale-after period, heater forced off")
 	}
 	c.fresh = !stale
-	changed := c.update(s, "stale", stale)
-	if changed || c.lastSent.IsZero() || now.Sub(c.lastSent) >= c.interval {
-		c.sendAt(now)
-	}
+	return c.update(s, "stale", stale)
 }
 
 // stop sends Off, so that a stopped controller leaves the heater off.

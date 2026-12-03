@@ -89,10 +89,15 @@ func New(cfg Config) (*Thermostat, error) {
 // new state. now is the current time. Between the two thresholds, the state
 // does not change.
 //
+// Observe runs the stale check of Check before it applies the reading. After a
+// gap in the readings, the state then starts from Off, the same as when a check
+// runs before the reading.
+//
 // A reading that is older than StaleAfter at now is expired. Observe ignores
 // it and returns the current state with ok false. This prevents an old reading
 // that waited in a queue from switching the heater on after a stale shutdown.
 func (t *Thermostat) Observe(now, at time.Time, temp float64) (s State, ok bool) {
+	t.Check(now)
 	if now.Sub(at) > t.cfg.StaleAfter {
 		return t.state, false
 	}

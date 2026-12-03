@@ -258,6 +258,21 @@ func TestController(t *testing.T) {
 			},
 		},
 		{
+			name: "reading after a gap starts from off without a tick first",
+			events: []event{
+				{temp: 4, at: 0, want: "ON"},
+				{temp: 6, at: 90*time.Minute + 10*time.Second, want: "OFF"},
+				{temp: 5, at: 91 * time.Minute, want: "ON"},
+			},
+		},
+		{
+			name: "expired reading after a gap still sends off",
+			events: []event{
+				{temp: 4, at: 0, want: "ON"},
+				{temp: 3, at: time.Minute, late: 90*time.Minute + 10*time.Second, want: "OFF"},
+			},
+		},
+		{
 			name:     "stale shutdown does not wait for the interval",
 			interval: 2 * time.Hour,
 			events: []event{
@@ -333,6 +348,19 @@ func TestControllerLogs(t *testing.T) {
 				c.tick(t0.Add(107 * time.Minute))
 			},
 			want: []string{`level=WARN msg="no temperature reading in the stale-after period, heater forced off"`},
+		},
+		{
+			name: "gap found by a reading",
+			run: func(c *controller) {
+				c.start(t0)
+				c.reading(t0, reading{temp: 4, at: t0})
+				at := t0.Add(90*time.Minute + 10*time.Second)
+				c.reading(at, reading{temp: 6, at: at})
+			},
+			want: []string{
+				`level=WARN msg="no temperature reading in the stale-after period, heater forced off"`,
+				`msg="heater state changed" from=ON to=OFF stale=true`,
+			},
 		},
 		{
 			name: "expired reading",

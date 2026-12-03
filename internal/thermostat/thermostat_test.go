@@ -241,6 +241,32 @@ func TestObserveIgnoresExpiredReading(t *testing.T) {
 	}
 }
 
+func TestObserveAfterGapStartsFromOff(t *testing.T) {
+	tests := []struct {
+		name string
+		gap  time.Duration
+		want State
+	}{
+		// A reading between the thresholds keeps the state. After a gap, the
+		// state is Off, the same as when a check runs before the reading.
+		{name: "within the stale-after period", gap: 90 * time.Minute, want: On},
+		{name: "after the stale-after period", gap: 90*time.Minute + 10*time.Second, want: Off},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			th, err := New(testConfig())
+			if err != nil {
+				t.Fatalf("New() error = %v", err)
+			}
+			th.Observe(t0, t0, 4)
+			at := t0.Add(tt.gap)
+			if s, ok := th.Observe(at, at, 6); s != tt.want || !ok {
+				t.Errorf("Observe(6) after %s = (%s, %t), want (%s, true)", tt.gap, s, ok, tt.want)
+			}
+		})
+	}
+}
+
 func TestStateString(t *testing.T) {
 	if got := On.String(); got != "ON" {
 		t.Errorf("On.String() = %q, want %q", got, "ON")
