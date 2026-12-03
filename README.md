@@ -1,41 +1,55 @@
 # z2m-thermostat
 
-z2m-thermostat switches a zigbee2mqtt plug on and off from the readings of a
-zigbee2mqtt temperature sensor. It controls a heater with two temperature
-thresholds.
+z2m-thermostat switches a zigbee2mqtt plug on and off from a value of a
+zigbee2mqtt sensor. It uses two thresholds (hysteresis). The value can be any
+number in the messages of the sensor, for example `temperature` or `humidity`.
+
+Some uses:
+
+- A heater that switches on at 5 °C and off at 8 °C.
+- A dehumidifier that switches on at 60 % humidity and off at 50 %.
+- A fan that switches on at 28 °C and off at 25 °C.
 
 ## How it works
 
 The controller subscribes to the topic of the sensor, for example
-`zigbee2mqtt/garage`. It reads the `temperature` field of each message.
+`zigbee2mqtt/garage`. It reads the `-property` field of each message.
 
-- At or below the `-on` temperature, the heater switches on.
-- At or above the `-off` temperature, the heater switches off.
-- Between the two thresholds, the heater keeps its state. This gap
-  (hysteresis) prevents fast on-off cycles of the plug relay.
+The order of `-on` and `-off` sets the direction:
+
+| Thresholds | The plug switches on | The plug switches off | Example devices |
+|---|---|---|---|
+| `-on` less than `-off` | at or below `-on` | at or above `-off` | heater, humidifier |
+| `-on` more than `-off` | at or above `-on` | at or below `-off` | fan, dehumidifier |
+
+Between the two thresholds, the plug keeps its state. This gap prevents fast
+on-off cycles of the plug relay.
 
 The controller sends the state to `zigbee2mqtt/<plug>/set` after each reading
 and after each change of state. If the state does not change, the controller
 sends it again when `-interval` passed since the last send. The repeated sends
 correct a lost command.
 
+One controller switches one plug. For more plugs, run more controllers, each
+with a different `-client-id`.
+
 ## Failsafes
 
-A heater that stays on without control is a fire risk. The controller has
-these failsafes:
+A device that runs without control can cause damage. For example, a heater can
+cause a fire. When something fails, the controller switches the plug off:
 
-- **Start:** The heater is off until the first reading arrives.
+- **Start:** The plug is off until the first reading arrives.
 - **No readings:** If no reading arrives in the `-stale-after` period, the
-  heater switches off. The controller checks this every 30 seconds. This period
+  plug switches off. The controller checks this every 30 seconds. This period
   must be longer than the maximum report interval of the sensor.
 - **Retained messages:** The controller ignores retained sensor messages. A
   retained message has no time of measurement, so it can be hours old.
 - **Expired readings:** If a reading waited in the queue for longer than the
   `-stale-after` period, the controller ignores it. For example, a slow send
   can block the queue.
-- **Bad readings:** The controller ignores temperatures less than -50 °C or
-  more than 100 °C. A sensor fault can cause such values.
-- **Stop:** When the controller gets SIGTERM or SIGINT, it switches the heater
+- **Bad readings:** The controller ignores values outside of the range from
+  `-min` to `-max`. A sensor fault can cause such values.
+- **Stop:** When the controller gets SIGTERM or SIGINT, it switches the plug
   off.
 - **Rejected subscription:** If the broker rejects the subscription to the
   sensor topic, the controller stops with an error. The container restart
@@ -52,31 +66,80 @@ countdown also starts after a manual ON, for example from the zigbee2mqtt
 frontend. To use the plug for a different device, set
 `countdown_to_turn_off` to 0.
 
+WARNING: Do not use z2m-thermostat for a device that must continue to run when
+a failure occurs, for example a freezer or a sump pump. Every failsafe switches
+the plug off.
+
 ## Flags
 
 | Flag | Default | Description |
 |---|---|---|
-| `-sensor` | (required) | Friendly name of the temperature sensor. |
-| `-plug` | (required) | Friendly name of the plug that powers the heater. |
-| `-on` | (required) | Switch the heater on at or below this temperature in °C. Must be from -50 to 100. |
-| `-off` | (required) | Switch the heater off at or above this temperature in °C. Must be from -50 to 100. |
+| `-sensor` | (required) | Friendly name of the sensor. |
+| `-plug` | (required) | Friendly name of the plug. |
+| `-on` | (required) | Switch the plug on when the value gets to this. Must be from `-min` to `-max`. |
+| `-off` | (required) | Switch the plug off when the value gets to this. Must be from `-min` to `-max`, and different from `-on`. |
+| `-property` | `temperature` | Numeric property of the sensor to read, for example `humidity`. |
+| `-min` | `-50` | Lowest plausible value. The controller ignores a lower value. |
+| `-max` | `100` | Highest plausible value. The controller ignores a higher value. |
 | `-broker` | `tcp://mqtt:1883` | MQTT broker URL. |
 | `-client-id` | `z2m-thermostat` | MQTT client ID. Each running controller needs a different ID. |
 | `-base-topic` | `zigbee2mqtt` | zigbee2mqtt base topic. |
-| `-stale-after` | `90m` | Switch the heater off when the last reading is older than this. Must be at least `1m`. |
+| `-stale-after` | `90m` | Switch the plug off when the last reading is older than this. Must be at least `1m`. |
 | `-interval` | `5m` | Time between two sends of an unchanged state. Must be at least `30s`. |
 | `-auto-off` | `0` (off) | Countdown for the plug, sent with each ON command. Must be longer than `-interval` plus 30 seconds. |
 
 The defaults of `-stale-after` and `-interval` fit a sensor that reports at
 least one time each hour. Use an `-auto-off` of three times the `-interval`.
-Then two lost commands in sequence do not switch the heater off.
+Then two lost commands in sequence do not switch the plug off.
+
+The defaults of `-min` and `-max` fit temperatures in °C and humidity in
+percent. For a different property, set a range that the sensor can really
+measure.
+
+## Examples
+
+A heater that switches on at 5 °C and off at 8 °C:
+
+```yaml
+command:
+  - -sensor=garage
+  - -plug=garage-heater
+  - -on=5
+  - -off=8
+  - -auto-off=15m
+```
+
+A dehumidifier that switches on at 60 % humidity and off at 50 %:
+
+```yaml
+command:
+  - -sensor=basement
+  - -plug=dehumidifier-plug
+  - -property=humidity
+  - -min=0
+  - -max=100
+  - -on=60
+  - -off=50
+  - -client-id=z2m-thermostat-basement
+```
+
+A fan that switches on at 28 °C and off at 25 °C:
+
+```yaml
+command:
+  - -sensor=office
+  - -plug=office-fan
+  - -on=28
+  - -off=25
+  - -client-id=z2m-thermostat-office
+```
 
 ## Install with Docker Compose
 
-Before you connect a heater, do these steps:
+Before you connect a device, do these steps:
 
-1. Stop zigbee2mqtt from caching the temperature of the sensor. Send this
-   message, with the friendly name of your sensor:
+1. Stop zigbee2mqtt from caching the value of the sensor. Send this message,
+   with the friendly name of your sensor and the name of your property:
 
    ```sh
    mosquitto_pub -t zigbee2mqtt/bridge/request/device/options \
@@ -84,14 +147,15 @@ Before you connect a heater, do these steps:
    ```
 
    zigbee2mqtt adds cached values to each message of a device. Without this
-   setting, a humidity or battery report also carries the last temperature.
-   That report then counts as a new reading, and the stale check cannot work.
-2. Set `power_on_behavior` of the plug to `off`. Then the heater stays off
+   setting, a report of a different property also carries the last value of
+   `-property`. That report then counts as a new reading, and the stale check
+   cannot work.
+2. Set `power_on_behavior` of the plug to `off`. Then the device stays off
    after a power failure.
-3. Make sure that the plug can carry the current of the heater. A 1500 W
-   heater at 120 V uses 12.5 A.
-4. Keep the protections of the heater on: its thermostat, its tip-over switch,
-   and its overheat cutoff.
+3. Make sure that the plug can carry the current of the device. For example, a
+   1500 W heater at 120 V uses 12.5 A.
+4. Keep the safety features of the device on. For example, keep the
+   thermostat, the tip-over switch, and the overheat cutoff of a heater on.
 
 Then install the controller:
 
@@ -129,8 +193,9 @@ Then install the controller:
    docker compose logs -f z2m-thermostat
    ```
 
-   The log shows `connected to broker`. Then it shows one `temperature reading`
-   line for each message from the sensor.
+   The log shows `connected to broker` and the switching rule, for example
+   `rule="on at or below 5, off at or above 8"`. Then it shows one `reading`
+   line for each sensor message that has the property.
 
 ## Development
 
