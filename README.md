@@ -30,6 +30,9 @@ these failsafes:
   must be longer than the maximum report interval of the sensor.
 - **Retained messages:** The controller ignores retained sensor messages. A
   retained message has no time of measurement, so it can be hours old.
+- **Expired readings:** If a reading waited in the queue for longer than the
+  `-stale-after` period, the controller ignores it. For example, a slow send
+  can block the queue.
 - **Bad readings:** The controller ignores temperatures less than -50 °C or
   more than 100 °C. A sensor fault can cause such values.
 - **Stop:** When the controller gets SIGTERM or SIGINT, it switches the heater
