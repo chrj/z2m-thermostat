@@ -75,11 +75,22 @@ Then two lost commands in sequence do not switch the heater off.
 
 Before you connect a heater, do these steps:
 
-1. Set `power_on_behavior` of the plug to `off`. Then the heater stays off
+1. Stop zigbee2mqtt from caching the temperature of the sensor. Send this
+   message, with the friendly name of your sensor:
+
+   ```sh
+   mosquitto_pub -t zigbee2mqtt/bridge/request/device/options \
+     -m '{"id":"garage","options":{"filtered_cache":["^temperature$"]}}'
+   ```
+
+   zigbee2mqtt adds cached values to each message of a device. Without this
+   setting, a humidity or battery report also carries the last temperature.
+   That report then counts as a new reading, and the stale check cannot work.
+2. Set `power_on_behavior` of the plug to `off`. Then the heater stays off
    after a power failure.
-2. Make sure that the plug can carry the current of the heater. A 1500 W
+3. Make sure that the plug can carry the current of the heater. A 1500 W
    heater at 120 V uses 12.5 A.
-3. Keep the protections of the heater on: its thermostat, its tip-over switch,
+4. Keep the protections of the heater on: its thermostat, its tip-over switch,
    and its overheat cutoff.
 
 Then install the controller:
@@ -92,6 +103,9 @@ Then install the controller:
      build: ./z2m-thermostat
      container_name: z2m-thermostat
      restart: unless-stopped
+     # A send in progress and the OFF at shutdown can each take 20 s.
+     # The default of 10 s can stop the process before the OFF.
+     stop_grace_period: 45s
      depends_on:
        - mqtt
      command:
