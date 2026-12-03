@@ -1,0 +1,19 @@
+version: "2"
+
+linters:
+  # These catch faults that the default set lets through: network calls that
+  # no caller can cancel, and a type assertion that stops the process.
+  enable:
+    - forcetypeassert
+    - gosec
+    - misspell
+    - noctx
+
+formatters:
+  enable:
+    - gofmt
+    - goimports
+  settings:
+    goimports:
+      local-prefixes:
+        - github.com/chrj/z2m-thermostat
