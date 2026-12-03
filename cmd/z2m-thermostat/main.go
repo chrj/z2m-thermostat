@@ -17,6 +17,7 @@ import (
 	"time"
 
 	mqtt "github.com/eclipse/paho.mqtt.golang"
+	"github.com/eclipse/paho.mqtt.golang/packets"
 
 	"github.com/chrj/z2m-thermostat/internal/thermostat"
 )
@@ -34,6 +35,10 @@ const (
 	// maxAutoOff is the longest countdown that zigbee2mqtt accepts for
 	// countdown_to_turn_off (65535 seconds).
 	maxAutoOff = 65535 * time.Second
+	// passwordEnv is the environment variable that can hold the MQTT
+	// password. There is no password flag, because the command line of a
+	// process is visible to other users of the host.
+	passwordEnv = "MQTT_PASSWORD"
 )
 
 // version is the release version. The image build sets it with -ldflags.
@@ -53,6 +58,9 @@ type config struct {
 	staleAfter time.Duration
 	interval   time.Duration
 	autoOff    time.Duration
+	// username and passwordFile are for a broker that requires a login.
+	username     string
+	passwordFile string
 }
 
 func (c config) sensorTopic() string { return c.baseTopic + "/" + c.sensor }
@@ -86,6 +94,8 @@ func parseFlags(args []string, output io.Writer) (config, error) {
 	fs.DurationVar(&c.staleAfter, "stale-after", 90*time.Minute, "switch the plug off when the last reading is older than this")
 	fs.DurationVar(&c.interval, "interval", 5*time.Minute, "time between two sends of an unchanged plug state")
 	fs.DurationVar(&c.autoOff, "auto-off", 0, "countdown_to_turn_off sent with each ON command (0 disables it)")
+	fs.StringVar(&c.username, "username", "", "MQTT username, if the broker requires a login")
+	fs.StringVar(&c.passwordFile, "password-file", "", "file that holds the MQTT password, for example a Docker secret (or set "+passwordEnv+")")
 	if err := fs.Parse(args); err != nil {
 		return config{}, err
 	}
@@ -154,6 +164,11 @@ func run(logger *slog.Logger, args []string) error {
 		return err
 	}
 	sens := sensor{property: cfg.property, min: cfg.min, max: cfg.max}
+	envPassword := os.Getenv(passwordEnv)
+	password, err := brokerPassword(cfg.username, envPassword, cfg.passwordFile, os.ReadFile)
+	if err != nil {
+		return err
+	}
 
 	sigCtx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -174,6 +189,8 @@ func run(logger *slog.Logger, args []string) error {
 		"stale_after", cfg.staleAfter,
 		"interval", cfg.interval,
 		"auto_off", cfg.autoOff,
+		"username", cfg.username,
+		"password", passwordSource(envPassword, cfg.passwordFile),
 	)
 
 	// The buffer holds many readings. The sensor sends a few readings each
@@ -206,6 +223,8 @@ func run(logger *slog.Logger, args []string) error {
 		// message. Without it, paho waits 30 s and network writes have no
 		// limit, so a stalled broker blocks the control loop.
 		SetWriteTimeout(mqttTimeout).
+		SetUsername(cfg.username).
+		SetPassword(password).
 		SetAutoReconnect(true).
 		SetMaxReconnectInterval(time.Minute).
 		SetOnConnectHandler(func(c mqtt.Client) {
@@ -259,6 +278,54 @@ func run(logger *slog.Logger, args []string) error {
 	return stopCause(sigCtx, ctx)
 }
 
+// brokerPassword returns the MQTT password. It comes from envPassword, the
+// value of MQTT_PASSWORD, or from the file at passwordFile. Only one of the two
+// can be set, and a password needs a username. The error never holds the
+// password.
+func brokerPassword(username, envPassword, passwordFile string, readFile func(string) ([]byte, error)) (string, error) {
+	if envPassword != "" && passwordFile != "" {
+		return "", fmt.Errorf("set the MQTT password in %s or with -password-file, not both", passwordEnv)
+	}
+	password := envPassword
+	if passwordFile != "" {
+		b, err := readFile(passwordFile)
+		if err != nil {
+			return "", fmt.Errorf("read -password-file: %w", err)
+		}
+		// A password file often ends with a newline, for example when echo
+		// wrote it. The newline is not part of the password.
+		password = strings.TrimRight(string(b), "\r\n")
+		if password == "" {
+			return "", fmt.Errorf("-password-file %s is empty, write the MQTT password into it", passwordFile)
+		}
+	}
+	if password != "" && username == "" {
+		return "", errors.New("an MQTT password needs a username, set -username")
+	}
+	return password, nil
+}
+
+// passwordSource tells where the MQTT password comes from, for the log. It
+// never returns the password.
+func passwordSource(envPassword, passwordFile string) string {
+	switch {
+	case passwordFile != "":
+		return "from file " + passwordFile
+	case envPassword != "":
+		return "from " + passwordEnv
+	}
+	return "none"
+}
+
+// connectHint returns the next step for a refused login, or "" for other
+// connection errors.
+func connectHint(err error) string {
+	if errors.Is(err, packets.ErrorRefusedNotAuthorised) || errors.Is(err, packets.ErrorRefusedBadUsernameOrPassword) {
+		return "make sure that -username and the password (" + passwordEnv + " or -password-file) match a user of the broker"
+	}
+	return ""
+}
+
 // connect tries to connect to the broker until it succeeds or ctx ends. It logs
 // each failed attempt. After the first connection, the client reconnects by
 // itself.
@@ -274,7 +341,11 @@ func connect(ctx context.Context, logger *slog.Logger, client mqtt.Client, broke
 		if err == nil {
 			return nil
 		}
-		logger.Warn("connect to broker failed, trying again", "broker", broker, "retry_in", connectRetry, "error", err)
+		attrs := []any{"broker", broker, "retry_in", connectRetry, "error", err}
+		if hint := connectHint(err); hint != "" {
+			attrs = append(attrs, "hint", hint)
+		}
+		logger.Warn("connect to broker failed, trying again", attrs...)
 		select {
 		case <-time.After(connectRetry):
 		case <-ctx.Done():
