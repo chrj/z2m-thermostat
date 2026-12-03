@@ -3,9 +3,14 @@ package main
 import (
 	"errors"
 	"flag"
+	"fmt"
 	"io"
 	"testing"
 	"time"
+
+	mqtt "github.com/eclipse/paho.mqtt.golang"
+
+	"github.com/chrj/z2m-thermostat/internal/thermostat"
 )
 
 func TestParseFlags(t *testing.T) {
@@ -196,5 +201,87 @@ func TestTopics(t *testing.T) {
 	}
 	if got := c.plugTopic(); got != "zigbee2mqtt/garage-heater/set" {
 		t.Errorf("plugTopic() = %q, want %q", got, "zigbee2mqtt/garage-heater/set")
+	}
+}
+
+// fakeToken is an mqtt.Token that is complete at once, or never when timeout
+// is true.
+type fakeToken struct {
+	err     error
+	timeout bool
+}
+
+func (t fakeToken) Wait() bool                     { return !t.timeout }
+func (t fakeToken) WaitTimeout(time.Duration) bool { return !t.timeout }
+func (t fakeToken) Error() error                   { return t.err }
+func (t fakeToken) Done() <-chan struct{} {
+	ch := make(chan struct{})
+	if !t.timeout {
+		close(ch)
+	}
+	return ch
+}
+
+// fakeClient records each publish and returns token.
+type fakeClient struct {
+	open      bool
+	token     fakeToken
+	published []string
+}
+
+func (c *fakeClient) IsConnectionOpen() bool { return c.open }
+
+func (c *fakeClient) Publish(topic string, qos byte, retained bool, payload any) mqtt.Token {
+	c.published = append(c.published, fmt.Sprintf("%s qos=%d retained=%t %s", topic, qos, retained, payload))
+	return c.token
+}
+
+func TestPublisher(t *testing.T) {
+	const topic = "zigbee2mqtt/garage-heater/set"
+	tests := []struct {
+		name          string
+		client        fakeClient
+		wantErr       string
+		wantPublished []string
+	}{
+		{
+			name:          "connected",
+			client:        fakeClient{open: true},
+			wantPublished: []string{`zigbee2mqtt/garage-heater/set qos=0 retained=false {"state":"ON","countdown_to_turn_off":900}`},
+		},
+		{
+			// paho drops a QoS 0 message while it reconnects and reports
+			// no error, so publisher must not publish at all.
+			name:    "reconnecting",
+			client:  fakeClient{open: false},
+			wantErr: "publish ON to zigbee2mqtt/garage-heater/set: no open connection to the broker",
+		},
+		{
+			name:          "broker error",
+			client:        fakeClient{open: true, token: fakeToken{err: errors.New("connection reset")}},
+			wantErr:       "publish ON to zigbee2mqtt/garage-heater/set: connection reset",
+			wantPublished: []string{`zigbee2mqtt/garage-heater/set qos=0 retained=false {"state":"ON","countdown_to_turn_off":900}`},
+		},
+		{
+			name:          "no answer",
+			client:        fakeClient{open: true, token: fakeToken{timeout: true}},
+			wantErr:       "publish ON to zigbee2mqtt/garage-heater/set: no answer in 10s",
+			wantPublished: []string{`zigbee2mqtt/garage-heater/set qos=0 retained=false {"state":"ON","countdown_to_turn_off":900}`},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			c := tt.client
+			err := publisher(&c, topic, 15*time.Minute)(thermostat.On)
+			switch {
+			case tt.wantErr == "" && err != nil:
+				t.Fatalf("send error = %v, want nil", err)
+			case tt.wantErr != "" && (err == nil || err.Error() != tt.wantErr):
+				t.Fatalf("send error = %v, want %q", err, tt.wantErr)
+			}
+			if fmt.Sprint(c.published) != fmt.Sprint(tt.wantPublished) {
+				t.Errorf("published %q, want %q", c.published, tt.wantPublished)
+			}
+		})
 	}
 }

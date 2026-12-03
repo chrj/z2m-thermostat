@@ -274,12 +274,26 @@ func stopCause(sigCtx, ctx context.Context) error {
 	return context.Cause(ctx)
 }
 
+// errNotConnected means that the client has no open connection to the broker.
+var errNotConnected = errors.New("no open connection to the broker")
+
+// mqttPublisher is the part of mqtt.Client that publisher uses.
+type mqttPublisher interface {
+	IsConnectionOpen() bool
+	Publish(topic string, qos byte, retained bool, payload any) mqtt.Token
+}
+
 // publisher returns a send function for a controller. It publishes with QoS 0. A
 // command that the broker does not get is not queued. This prevents an old
-// command from arriving after a newer one. The next tick sends the state
-// again.
-func publisher(client mqtt.Client, topic string, autoOff time.Duration) func(thermostat.State) error {
+// command from arriving after a newer one. After a failed send, the next check
+// sends the state again.
+func publisher(client mqttPublisher, topic string, autoOff time.Duration) func(thermostat.State) error {
 	return func(s thermostat.State) error {
+		// While paho reconnects, it drops a QoS 0 message and reports no
+		// error. Return an error instead, so that the next check sends again.
+		if !client.IsConnectionOpen() {
+			return fmt.Errorf("publish %s to %s: %w", s, topic, errNotConnected)
+		}
 		tok := client.Publish(topic, 0, false, plugCommand(s, autoOff))
 		if !tok.WaitTimeout(mqttTimeout) {
 			return fmt.Errorf("publish %s to %s: no answer in %s", s, topic, mqttTimeout)
