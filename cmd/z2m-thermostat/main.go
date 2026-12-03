@@ -182,6 +182,10 @@ func run(logger *slog.Logger, args []string) error {
 	opts := mqtt.NewClientOptions().
 		AddBroker(cfg.broker).
 		SetClientID(cfg.clientID).
+		// The write timeout also limits how long Publish waits to queue a
+		// message. Without it, paho waits 30 s and network writes have no
+		// limit, so a stalled broker blocks the control loop.
+		SetWriteTimeout(mqttTimeout).
 		SetAutoReconnect(true).
 		SetMaxReconnectInterval(time.Minute).
 		SetOnConnectHandler(func(c mqtt.Client) {
