@@ -10,6 +10,10 @@ Some uses:
 - A dehumidifier that switches on at 60 % humidity and off at 50 %.
 - A fan that switches on at 28 °C and off at 25 °C.
 
+The controller runs as a container next to zigbee2mqtt. The image
+`ghcr.io/chrj/z2m-thermostat` is for `linux/amd64`, `linux/arm64`, and
+`linux/arm/v7`, so it also runs on a Raspberry Pi.
+
 ## How it works
 
 The controller subscribes to the topic of the sensor, for example
@@ -134,9 +138,11 @@ command:
   - -client-id=z2m-thermostat-office
 ```
 
-## Install with Docker Compose
+## Install
 
-Before you connect a device, do these steps:
+### Before you connect a device
+
+Do these steps first:
 
 1. Stop zigbee2mqtt from caching the value of the sensor. Send this message,
    with the friendly name of your sensor and the name of your property:
@@ -157,14 +163,13 @@ Before you connect a device, do these steps:
 4. Keep the safety features of the device on. For example, keep the
    thermostat, the tip-over switch, and the overheat cutoff of a heater on.
 
-Then install the controller:
+### Run with Docker Compose
 
-1. Put this repository next to the `docker-compose.yaml` of zigbee2mqtt.
-2. Add this service to `docker-compose.yaml`:
+1. Add this service to the `docker-compose.yaml` of zigbee2mqtt:
 
    ```yaml
    z2m-thermostat:
-     build: ./z2m-thermostat
+     image: ghcr.io/chrj/z2m-thermostat:0.1
      container_name: z2m-thermostat
      restart: unless-stopped
      # A send in progress and the OFF at shutdown can each take 20 s.
@@ -181,21 +186,54 @@ Then install the controller:
        - -auto-off=15m
    ```
 
-3. Build and start the service:
+   `mqtt` is the name of the broker service in the same compose file. If the
+   broker is on a different host, use its address, for example
+   `-broker=tcp://192.168.1.10:1883`.
+
+2. Start the service:
 
    ```sh
-   docker compose up -d --build z2m-thermostat
+   docker compose up -d z2m-thermostat
    ```
 
-4. Read the log:
+3. Read the log:
 
    ```sh
    docker compose logs -f z2m-thermostat
    ```
 
-   The log shows `connected to broker` and the switching rule, for example
-   `rule="on at or below 5, off at or above 8"`. Then it shows one `reading`
-   line for each sensor message that has the property.
+   The log shows the version, `connected to broker`, and the switching rule,
+   for example `rule="on at or below 5, off at or above 8"`. Then it shows one
+   `reading` line for each sensor message that has the property.
+
+### Run with docker run
+
+```sh
+docker run -d --name z2m-thermostat --restart unless-stopped --stop-timeout 45 \
+  ghcr.io/chrj/z2m-thermostat:0.1 \
+  -broker=tcp://192.168.1.10:1883 \
+  -sensor=garage -plug=garage-heater -on=5 -off=8 -auto-off=15m
+```
+
+In a container, `localhost` is the container itself. Use the address of the
+host that runs the broker.
+
+### Image tags
+
+| Tag | Image |
+|---|---|
+| `0.1.0` | One release. This tag does not change. |
+| `0.1` | The newest `0.1.x` release. It gets bug fixes, but no new features. |
+| `latest` | The newest release. |
+
+From version 1.0, a major tag such as `1` holds the newest `1.x` release.
+The changes of each release are in [CHANGELOG.md](CHANGELOG.md).
+
+### Build from source
+
+To build the image yourself, put this repository next to your
+`docker-compose.yaml`. Then use `build: ./z2m-thermostat` instead of `image:`
+in the service, and start it with `docker compose up -d --build z2m-thermostat`.
 
 ## Development
 
@@ -204,3 +242,9 @@ make test    # go test -race ./...
 make lint    # golangci-lint run ./...
 make docker  # build the container image
 ```
+
+Releases use [release-please](https://github.com/googleapis/release-please).
+It reads the conventional commit messages on `main` and keeps a release pull
+request open. When the release pull request is merged, release-please tags
+the release. The tag starts the Release workflow, which publishes the image
+for all platforms.
