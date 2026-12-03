@@ -139,6 +139,41 @@ func TestParseFlagsHelp(t *testing.T) {
 	}
 }
 
+func TestSubackError(t *testing.T) {
+	tests := []struct {
+		name    string
+		result  map[string]byte
+		wantErr string
+	}{
+		{name: "granted QoS 0", result: map[string]byte{"zigbee2mqtt/garage": 0}},
+		{name: "granted QoS 1", result: map[string]byte{"zigbee2mqtt/garage": 1}},
+		{
+			name:    "rejected",
+			result:  map[string]byte{"zigbee2mqtt/garage": 0x80},
+			wantErr: "broker rejected the subscription to zigbee2mqtt/garage (SUBACK 0x80), make sure that the broker ACL lets this client read the topic",
+		},
+		{
+			name:    "no result for the topic",
+			result:  map[string]byte{"zigbee2mqtt/office": 0},
+			wantErr: "broker sent no SUBACK result for zigbee2mqtt/garage",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := subackError("zigbee2mqtt/garage", tt.result)
+			if tt.wantErr == "" {
+				if err != nil {
+					t.Fatalf("subackError() = %v, want nil", err)
+				}
+				return
+			}
+			if err == nil || err.Error() != tt.wantErr {
+				t.Fatalf("subackError() = %v, want %q", err, tt.wantErr)
+			}
+		})
+	}
+}
+
 func TestTopics(t *testing.T) {
 	c := config{baseTopic: "zigbee2mqtt", sensor: "garage", plug: "garage-heater"}
 	if got := c.sensorTopic(); got != "zigbee2mqtt/garage" {

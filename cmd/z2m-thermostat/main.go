@@ -27,6 +27,8 @@ const (
 	mqttTimeout = 10 * time.Second
 	// connectRetry is the time between two connection attempts at the start.
 	connectRetry = 10 * time.Second
+	// subackFailure is the SUBACK return code for a rejected subscription.
+	subackFailure = 0x80
 	// maxAutoOff is the longest countdown that zigbee2mqtt accepts for
 	// countdown_to_turn_off (65535 seconds).
 	maxAutoOff = 65535 * time.Second
@@ -187,6 +189,17 @@ func run(logger *slog.Logger, args []string) error {
 				fail(fmt.Errorf("subscribe to %s: %w", cfg.sensorTopic(), err))
 				return
 			}
+			// paho does not set an error when the broker rejects a
+			// subscription. The rejection is only in the per-topic result.
+			st, ok := tok.(*mqtt.SubscribeToken)
+			if !ok {
+				fail(fmt.Errorf("subscribe to %s: unexpected token type %T", cfg.sensorTopic(), tok))
+				return
+			}
+			if err := subackError(cfg.sensorTopic(), st.Result()); err != nil {
+				fail(err)
+				return
+			}
 			logger.Info("connected to broker", "broker", cfg.broker, "subscribed", cfg.sensorTopic())
 		}).
 		SetConnectionLostHandler(func(_ mqtt.Client, err error) {
@@ -230,6 +243,19 @@ func connect(ctx context.Context, logger *slog.Logger, client mqtt.Client, broke
 			return ctx.Err()
 		}
 	}
+}
+
+// subackError returns an error when the broker did not grant the subscription
+// to topic. result is the per-topic result of a SUBACK.
+func subackError(topic string, result map[string]byte) error {
+	code, ok := result[topic]
+	if !ok {
+		return fmt.Errorf("broker sent no SUBACK result for %s", topic)
+	}
+	if code == subackFailure {
+		return fmt.Errorf("broker rejected the subscription to %s (SUBACK 0x%02x), make sure that the broker ACL lets this client read the topic", topic, code)
+	}
+	return nil
 }
 
 // stopCause returns nil after a signal, and the failure cause otherwise.
