@@ -158,10 +158,10 @@ type harness struct {
 	logs     *bytes.Buffer
 }
 
-// startControl starts control with the thresholds 5 °C and 8 °C and a
-// stale-after period of 90 minutes. The first sends return the errors in
-// sendErrs, in sequence. All later sends succeed.
-func startControl(t *testing.T, sendErrs ...error) *harness {
+// startControl starts a controller at t0 with the thresholds 5 °C and 8 °C, a
+// stale-after period of 90 minutes, and the given resend interval. The first
+// sends return the errors in sendErrs, in sequence. All later sends succeed.
+func startControl(t *testing.T, interval time.Duration, sendErrs ...error) *harness {
 	t.Helper()
 	th, err := thermostat.New(thermostat.Config{OnAt: 5, OffAt: 8, StaleAfter: 90 * time.Minute})
 	if err != nil {
@@ -186,9 +186,10 @@ func startControl(t *testing.T, sendErrs ...error) *harness {
 		}
 		return nil
 	}
+	c := &controller{logger: logger, th: th, interval: interval, send: send}
 	go func() {
 		defer close(h.done)
-		control(ctx, logger, th, h.readings, h.ticks, send)
+		c.run(ctx, t0, h.readings, h.ticks)
 	}()
 	t.Cleanup(func() {
 		cancel()
@@ -209,7 +210,8 @@ func (h *harness) expectSent(t *testing.T, want thermostat.State) {
 	}
 }
 
-// stop ends control, makes sure that it sends Off, and returns the log output.
+// stop ends the controller, makes sure that it sends Off, and returns the log
+// output.
 func (h *harness) stop(t *testing.T) string {
 	t.Helper()
 	h.cancel()
@@ -269,7 +271,7 @@ func TestControl(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			h := startControl(t)
+			h := startControl(t, 5*time.Minute)
 			h.expectSent(t, thermostat.Off)
 			for i, s := range tt.steps {
 				if s.tick {
@@ -286,16 +288,16 @@ func TestControl(t *testing.T) {
 }
 
 func TestControlLogsStaleWarningOnce(t *testing.T) {
-	h := startControl(t)
+	h := startControl(t, 5*time.Minute)
 	h.expectSent(t, thermostat.Off)
 
 	// Before the first reading, a stale tick is not a fault.
-	h.ticks <- t0
+	h.ticks <- t0.Add(5 * time.Minute)
 	h.expectSent(t, thermostat.Off)
 
-	h.readings <- reading{temp: 4, at: t0.Add(time.Minute)}
+	h.readings <- reading{temp: 4, at: t0.Add(6 * time.Minute)}
 	h.expectSent(t, thermostat.On)
-	for _, at := range []time.Duration{92, 97, 102} {
+	for _, at := range []time.Duration{97, 102, 107} {
 		h.ticks <- t0.Add(at * time.Minute)
 		h.expectSent(t, thermostat.Off)
 	}
@@ -307,8 +309,64 @@ func TestControlLogsStaleWarningOnce(t *testing.T) {
 	}
 }
 
+// In the tests below, a tick that must not send is followed by an event that
+// sends a different state. If the tick sent, the test sees the wrong state.
+
+func TestControlResendWaitsForInterval(t *testing.T) {
+	h := startControl(t, 5*time.Minute)
+	h.expectSent(t, thermostat.Off)
+
+	h.readings <- reading{temp: 4, at: t0}
+	h.expectSent(t, thermostat.On)
+
+	h.ticks <- t0.Add(30 * time.Second)
+	h.ticks <- t0.Add(4 * time.Minute)
+	h.readings <- reading{temp: 9, at: t0.Add(4*time.Minute + 30*time.Second)}
+	h.expectSent(t, thermostat.Off)
+
+	// The last send was at 4m30s, so a tick at 5m does not send. The tick at
+	// 9m30s does.
+	h.ticks <- t0.Add(5 * time.Minute)
+	h.readings <- reading{temp: 3, at: t0.Add(6 * time.Minute)}
+	h.expectSent(t, thermostat.On)
+	h.ticks <- t0.Add(11 * time.Minute)
+	h.expectSent(t, thermostat.On)
+
+	h.stop(t)
+}
+
+func TestControlStaleShutdownIgnoresInterval(t *testing.T) {
+	// The interval is longer than the stale-after period.
+	h := startControl(t, 2*time.Hour)
+	h.expectSent(t, thermostat.Off)
+
+	h.readings <- reading{temp: 4, at: t0}
+	h.expectSent(t, thermostat.On)
+
+	h.ticks <- t0.Add(30 * time.Second)
+	h.ticks <- t0.Add(90*time.Minute + 30*time.Second)
+	h.expectSent(t, thermostat.Off)
+
+	h.stop(t)
+}
+
+func TestControlRetriesFailedSendAtNextTick(t *testing.T) {
+	h := startControl(t, 5*time.Minute, errors.New("broker unreachable"))
+	h.expectSent(t, thermostat.Off) // fails
+
+	h.ticks <- t0.Add(30 * time.Second)
+	h.expectSent(t, thermostat.Off)
+
+	// The retry succeeded, so the next tick does not send.
+	h.ticks <- t0.Add(time.Minute)
+	h.readings <- reading{temp: 4, at: t0.Add(90 * time.Second)}
+	h.expectSent(t, thermostat.On)
+
+	h.stop(t)
+}
+
 func TestControlContinuesAfterSendError(t *testing.T) {
-	h := startControl(t, errors.New("broker unreachable"))
+	h := startControl(t, 5*time.Minute, errors.New("broker unreachable"))
 	h.expectSent(t, thermostat.Off) // fails
 
 	h.readings <- reading{temp: 4, at: t0}
@@ -325,7 +383,7 @@ func TestControlContinuesAfterSendError(t *testing.T) {
 
 func TestControlLogsFailedShutdownSend(t *testing.T) {
 	// The initial send succeeds. The send at shutdown fails.
-	h := startControl(t, nil, errors.New("connection lost"))
+	h := startControl(t, 5*time.Minute, nil, errors.New("connection lost"))
 	h.expectSent(t, thermostat.Off)
 
 	logs := h.stop(t)

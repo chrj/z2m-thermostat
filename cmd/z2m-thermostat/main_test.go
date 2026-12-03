@@ -90,12 +90,27 @@ func TestParseFlags(t *testing.T) {
 		{
 			name:    "zero interval",
 			args:    with("-interval", "0s"),
-			wantErr: "flag -interval (0s) must be more than zero",
+			wantErr: "flag -interval (0s) must be at least 30s, the time between two checks",
+		},
+		{
+			name:    "interval shorter than the check period",
+			args:    with("-interval", "10s"),
+			wantErr: "flag -interval (10s) must be at least 30s, the time between two checks",
+		},
+		{
+			name:    "stale-after too short",
+			args:    with("-stale-after", "45s"),
+			wantErr: "flag -stale-after (45s) must be at least 1m0s",
 		},
 		{
 			name:    "auto-off not longer than interval",
 			args:    with("-auto-off", "5m"),
-			wantErr: "flag -auto-off (5m0s) must be longer than -interval (5m0s), so that each new countdown starts before the last one ends",
+			wantErr: "flag -auto-off (5m0s) must be longer than -interval (5m0s) plus 30s, so that each new countdown starts before the last one ends",
+		},
+		{
+			name:    "auto-off not longer than interval plus the check period",
+			args:    with("-auto-off", "5m30s"),
+			wantErr: "flag -auto-off (5m30s) must be longer than -interval (5m0s) plus 30s, so that each new countdown starts before the last one ends",
 		},
 		{
 			name:    "negative auto-off",

@@ -88,58 +88,87 @@ func plugCommand(s thermostat.State, autoOff time.Duration) []byte {
 	return fmt.Appendf(nil, `{"state":"%s"}`, s)
 }
 
-// control runs the control loop until ctx ends. It sends the state of the
-// heater at the start, after each reading, and at each tick. The repeated
-// sends correct a lost command and restart the countdown on the plug. When ctx
-// ends, control sends Off, so that a stopped controller leaves the heater off.
+// checkPeriod is the time between two checks of the thermostat. A stale
+// shutdown is at most this late.
+const checkPeriod = 30 * time.Second
+
+// controller switches the heater from the readings and ticks that run gets.
+type controller struct {
+	logger *slog.Logger
+	th     *thermostat.Thermostat
+	// interval is the time between two sends of an unchanged state.
+	interval time.Duration
+	send     func(thermostat.State) error
+}
+
+// run runs the control loop until ctx ends. start is the time at which run
+// starts.
 //
-// A failed send does not stop the loop. control logs the error, and the next
-// reading or tick sends the state again.
-func control(ctx context.Context, logger *slog.Logger, th *thermostat.Thermostat, readings <-chan reading, ticks <-chan time.Time, send func(thermostat.State) error) {
+// run sends the state of the heater at the start, after each reading, and at a
+// tick when the state changed. If the state does not change, run sends it again
+// when interval passed since the last send. The repeated sends correct a lost
+// command and restart the countdown on the plug. After a failed send, run logs
+// the error and sends again at the next tick. When ctx ends, run sends Off, so
+// that a stopped controller leaves the heater off.
+func (c *controller) run(ctx context.Context, start time.Time, readings <-chan reading, ticks <-chan time.Time) {
 	want := thermostat.Off
 	// At the start there is no reading. This is not a fault, so stale starts
-	// as true and the first Check does not log a warning.
+	// as true and the first check does not log a warning.
 	stale := true
+	// lastSent is the time of the last successful send. The zero time makes
+	// the next tick send.
+	var lastSent time.Time
 
-	apply := func(s thermostat.State, attrs ...any) {
-		if s != want {
-			logger.Info("heater state changed", append([]any{"from", want, "to", s}, attrs...)...)
-			want = s
+	update := func(s thermostat.State, attrs ...any) bool {
+		if s == want {
+			return false
 		}
-		if err := send(want); err != nil {
-			logger.Error("send heater state", "state", want, "error", err)
+		c.logger.Info("heater state changed", append([]any{"from", want, "to", s}, attrs...)...)
+		want = s
+		return true
+	}
+	sendAt := func(now time.Time) {
+		if err := c.send(want); err != nil {
+			c.logger.Error("send heater state", "state", want, "error", err)
+			lastSent = time.Time{}
+			return
 		}
+		lastSent = now
 	}
 
-	logger.Info("heater is off until the first temperature reading")
-	apply(thermostat.Off)
+	c.logger.Info("heater is off until the first temperature reading")
+	sendAt(start)
 
 	for {
 		select {
 		case <-ctx.Done():
-			if err := send(thermostat.Off); err != nil {
-				logger.Error("send heater off at shutdown", "error", err)
+			if err := c.send(thermostat.Off); err != nil {
+				c.logger.Error("send heater off at shutdown", "error", err)
 				return
 			}
-			logger.Info("controller stopped, heater is off")
+			c.logger.Info("controller stopped, heater is off")
 			return
 
 		case r := <-readings:
 			if stale {
-				logger.Info("temperature readings arrive", "temperature", r.temp)
+				c.logger.Info("temperature readings arrive", "temperature", r.temp)
 				stale = false
 			}
-			s := th.Observe(r.at, r.temp)
-			logger.Info("temperature reading", "temperature", r.temp, "state", s)
-			apply(s, "temperature", r.temp)
+			s := c.th.Observe(r.at, r.temp)
+			c.logger.Info("temperature reading", "temperature", r.temp, "state", s)
+			update(s, "temperature", r.temp)
+			sendAt(r.at)
 
 		case now := <-ticks:
-			s, isStale := th.Check(now)
+			s, isStale := c.th.Check(now)
 			if isStale && !stale {
-				logger.Warn("no temperature reading in the stale-after period, heater forced off")
+				c.logger.Warn("no temperature reading in the stale-after period, heater forced off")
 			}
 			stale = isStale
-			apply(s, "stale", isStale)
+			changed := update(s, "stale", isStale)
+			if changed || lastSent.IsZero() || now.Sub(lastSent) >= c.interval {
+				sendAt(now)
+			}
 		}
 	}
 }

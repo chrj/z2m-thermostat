@@ -29,6 +29,8 @@ const (
 	connectRetry = 10 * time.Second
 	// subackFailure is the SUBACK return code for a rejected subscription.
 	subackFailure = 0x80
+	// minStaleAfter is the shortest -stale-after. It is two check periods.
+	minStaleAfter = 2 * checkPeriod
 	// maxAutoOff is the longest countdown that zigbee2mqtt accepts for
 	// countdown_to_turn_off (65535 seconds).
 	maxAutoOff = 65535 * time.Second
@@ -73,7 +75,7 @@ func parseFlags(args []string, output io.Writer) (config, error) {
 	fs.Float64Var(&c.onAt, "on", 0, "switch the heater on at or below this temperature in °C (required)")
 	fs.Float64Var(&c.offAt, "off", 0, "switch the heater off at or above this temperature in °C (required)")
 	fs.DurationVar(&c.staleAfter, "stale-after", 90*time.Minute, "switch the heater off when the last reading is older than this")
-	fs.DurationVar(&c.interval, "interval", 5*time.Minute, "time between two sends of the heater state")
+	fs.DurationVar(&c.interval, "interval", 5*time.Minute, "time between two sends of an unchanged heater state")
 	fs.DurationVar(&c.autoOff, "auto-off", 0, "countdown_to_turn_off sent with each ON command (0 disables it)")
 	if err := fs.Parse(args); err != nil {
 		return config{}, err
@@ -96,8 +98,11 @@ func parseFlags(args []string, output io.Writer) (config, error) {
 			return config{}, fmt.Errorf("flag -%s (%g) must be between %g and %g °C, the plausible range of a sensor", name, v, minPlausibleTemp, maxPlausibleTemp)
 		}
 	}
-	if c.interval <= 0 {
-		return config{}, fmt.Errorf("flag -interval (%s) must be more than zero", c.interval)
+	if c.interval < checkPeriod {
+		return config{}, fmt.Errorf("flag -interval (%s) must be at least %s, the time between two checks", c.interval, checkPeriod)
+	}
+	if c.staleAfter < minStaleAfter {
+		return config{}, fmt.Errorf("flag -stale-after (%s) must be at least %s", c.staleAfter, minStaleAfter)
 	}
 	if err := validateAutoOff(c.autoOff, c.interval); err != nil {
 		return config{}, err
@@ -115,8 +120,10 @@ func validateAutoOff(autoOff, interval time.Duration) error {
 		return fmt.Errorf("flag -auto-off (%s) must be whole seconds", autoOff)
 	case autoOff > maxAutoOff:
 		return fmt.Errorf("flag -auto-off (%s) must be at most %s, the longest countdown of the plug", autoOff, maxAutoOff)
-	case autoOff <= interval:
-		return fmt.Errorf("flag -auto-off (%s) must be longer than -interval (%s), so that each new countdown starts before the last one ends", autoOff, interval)
+	case autoOff <= interval+checkPeriod:
+		// A resend waits for the next check, so it can come checkPeriod
+		// after interval.
+		return fmt.Errorf("flag -auto-off (%s) must be longer than -interval (%s) plus %s, so that each new countdown starts before the last one ends", autoOff, interval, checkPeriod)
 	}
 	return nil
 }
@@ -215,9 +222,10 @@ func run(logger *slog.Logger, args []string) error {
 	}
 	defer client.Disconnect(250)
 
-	ticker := time.NewTicker(cfg.interval)
+	ticker := time.NewTicker(checkPeriod)
 	defer ticker.Stop()
-	control(ctx, logger, th, readings, ticker.C, publisher(client, cfg.plugTopic(), cfg.autoOff))
+	c := &controller{logger: logger, th: th, interval: cfg.interval, send: publisher(client, cfg.plugTopic(), cfg.autoOff)}
+	c.run(ctx, time.Now(), readings, ticker.C)
 	return stopCause(sigCtx, ctx)
 }
 
@@ -266,7 +274,7 @@ func stopCause(sigCtx, ctx context.Context) error {
 	return context.Cause(ctx)
 }
 
-// publisher returns a send function for control. It publishes with QoS 0. A
+// publisher returns a send function for a controller. It publishes with QoS 0. A
 // command that the broker does not get is not queued. This prevents an old
 // command from arriving after a newer one. The next tick sends the state
 // again.
