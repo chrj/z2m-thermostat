@@ -105,5 +105,5 @@ jobs:
       - name: Run gosec on changed packages
         if: steps.changed-packages.outputs.packages != ''
         run: |
-          go install github.com/securego/gosec/v2/cmd/gosec@v2.28.0
+          go install github.com/securego/gosec/v2/cmd/gosec@v2.30.0
           gosec -exclude-generated ${{ steps.changed-packages.outputs.packages }}
