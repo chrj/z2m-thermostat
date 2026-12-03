@@ -1,0 +1,203 @@
+package thermostat
+
+import (
+	"errors"
+	"testing"
+	"time"
+)
+
+var t0 = time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
+
+func testConfig() Config {
+	return Config{OnAt: 5, OffAt: 8, StaleAfter: 90 * time.Minute}
+}
+
+func TestNewRejectsInvalidConfig(t *testing.T) {
+	tests := []struct {
+		name   string
+		cfg    Config
+		reason string
+	}{
+		{
+			name:   "on equals off",
+			cfg:    Config{OnAt: 5, OffAt: 5, StaleAfter: time.Minute},
+			reason: "on temperature (5) must be lower than off temperature (5)",
+		},
+		{
+			name:   "on above off",
+			cfg:    Config{OnAt: 8, OffAt: 5, StaleAfter: time.Minute},
+			reason: "on temperature (8) must be lower than off temperature (5)",
+		},
+		{
+			name:   "zero config",
+			cfg:    Config{},
+			reason: "on temperature (0) must be lower than off temperature (0)",
+		},
+		{
+			name:   "no stale duration",
+			cfg:    Config{OnAt: 5, OffAt: 8},
+			reason: "stale-after duration (0s) must be more than zero",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := New(tt.cfg)
+			var cfgErr *ConfigError
+			if !errors.As(err, &cfgErr) {
+				t.Fatalf("New() error = %v, want *ConfigError", err)
+			}
+			if cfgErr.Reason != tt.reason {
+				t.Errorf("Reason = %q, want %q", cfgErr.Reason, tt.reason)
+			}
+		})
+	}
+}
+
+func TestObserveHysteresis(t *testing.T) {
+	tests := []struct {
+		name  string
+		temps []float64
+		want  []State
+	}{
+		{
+			name:  "starts off between thresholds",
+			temps: []float64{6.5},
+			want:  []State{Off},
+		},
+		{
+			name:  "switches on at the on threshold",
+			temps: []float64{5},
+			want:  []State{On},
+		},
+		{
+			name:  "switches off at the off threshold",
+			temps: []float64{4, 8},
+			want:  []State{On, Off},
+		},
+		{
+			name:  "stays on while warming between thresholds",
+			temps: []float64{4.9, 5.5, 6.8, 7.9, 8.1},
+			want:  []State{On, On, On, On, Off},
+		},
+		{
+			name:  "stays off while cooling between thresholds",
+			temps: []float64{9, 7.9, 6, 5.1, 5},
+			want:  []State{Off, Off, Off, Off, On},
+		},
+		{
+			name:  "below freezing switches on",
+			temps: []float64{-12.5},
+			want:  []State{On},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			th, err := New(testConfig())
+			if err != nil {
+				t.Fatalf("New() error = %v", err)
+			}
+			for i, temp := range tt.temps {
+				got := th.Observe(t0.Add(time.Duration(i)*time.Minute), temp)
+				if got != tt.want[i] {
+					t.Errorf("reading %d (%g °C): state = %s, want %s", i, temp, got, tt.want[i])
+				}
+			}
+		})
+	}
+}
+
+func TestCheckStaleness(t *testing.T) {
+	tests := []struct {
+		name      string
+		readings  []float64 // one reading per minute, starting at t0
+		checkAt   time.Duration
+		wantState State
+		wantStale bool
+	}{
+		{
+			name:      "no reading yet is stale and off",
+			checkAt:   0,
+			wantState: Off,
+			wantStale: true,
+		},
+		{
+			name:      "fresh reading keeps the heater on",
+			readings:  []float64{4},
+			checkAt:   89 * time.Minute,
+			wantState: On,
+			wantStale: false,
+		},
+		{
+			name:      "reading exactly at the limit is not stale",
+			readings:  []float64{4},
+			checkAt:   90 * time.Minute,
+			wantState: On,
+			wantStale: false,
+		},
+		{
+			name:      "old reading forces the heater off",
+			readings:  []float64{4},
+			checkAt:   90*time.Minute + time.Second,
+			wantState: Off,
+			wantStale: true,
+		},
+		{
+			name:      "stale while off stays off",
+			readings:  []float64{10},
+			checkAt:   3 * time.Hour,
+			wantState: Off,
+			wantStale: true,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			th, err := New(testConfig())
+			if err != nil {
+				t.Fatalf("New() error = %v", err)
+			}
+			for i, temp := range tt.readings {
+				th.Observe(t0.Add(time.Duration(i)*time.Minute), temp)
+			}
+			gotState, gotStale := th.Check(t0.Add(tt.checkAt))
+			if gotState != tt.wantState || gotStale != tt.wantStale {
+				t.Errorf("Check() = (%s, %t), want (%s, %t)", gotState, gotStale, tt.wantState, tt.wantStale)
+			}
+		})
+	}
+}
+
+func TestReadingAfterStaleResumesHysteresis(t *testing.T) {
+	th, err := New(testConfig())
+	if err != nil {
+		t.Fatalf("New() error = %v", err)
+	}
+	th.Observe(t0, 4)
+	if s, stale := th.Check(t0.Add(2 * time.Hour)); s != Off || !stale {
+		t.Fatalf("Check() after 2h = (%s, %t), want (OFF, true)", s, stale)
+	}
+
+	// Between the thresholds, the state stays at the forced Off. It does not
+	// go back to the On from before the gap.
+	if got := th.Observe(t0.Add(2*time.Hour+time.Minute), 6); got != Off {
+		t.Errorf("Observe(6) after stale = %s, want OFF", got)
+	}
+	if got := th.Observe(t0.Add(2*time.Hour+2*time.Minute), 4.5); got != On {
+		t.Errorf("Observe(4.5) after stale = %s, want ON", got)
+	}
+	if s, stale := th.Check(t0.Add(2*time.Hour + 3*time.Minute)); s != On || stale {
+		t.Errorf("Check() after new reading = (%s, %t), want (ON, false)", s, stale)
+	}
+}
+
+func TestStateString(t *testing.T) {
+	if got := On.String(); got != "ON" {
+		t.Errorf("On.String() = %q, want %q", got, "ON")
+	}
+	if got := Off.String(); got != "OFF" {
+		t.Errorf("Off.String() = %q, want %q", got, "OFF")
+	}
+	var zero State
+	if zero != Off {
+		t.Errorf("zero State = %s, want OFF", zero)
+	}
+}
