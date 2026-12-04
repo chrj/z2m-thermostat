@@ -36,6 +36,9 @@ const (
 	maxAutoOff = 65535 * time.Second
 )
 
+// version is the release version. The image build sets it with -ldflags.
+var version = "dev"
+
 type config struct {
 	broker     string
 	clientID   string
@@ -160,6 +163,7 @@ func run(logger *slog.Logger, args []string) error {
 	defer fail(nil)
 
 	logger.Info("starting",
+		"version", version,
 		"broker", cfg.broker,
 		"sensor_topic", cfg.sensorTopic(),
 		"plug_topic", cfg.plugTopic(),
