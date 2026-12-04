@@ -188,7 +188,9 @@ Do these steps first:
 
    `mqtt` is the name of the broker service in the same compose file. If the
    broker is on a different host, use its address, for example
-   `-broker=tcp://192.168.1.10:1883`.
+   `-broker=tcp://192.168.1.10:1883`. Then also remove `depends_on`, because
+   Docker Compose rejects a dependency on a service that the file does not
+   have.
 
 2. Start the service:
 
