@@ -292,9 +292,15 @@ func brokerPassword(username, envPassword, passwordFile string, readFile func(st
 		if err != nil {
 			return "", fmt.Errorf("read -password-file: %w", err)
 		}
-		// A password file often ends with a newline, for example when echo
-		// wrote it. The newline is not part of the password.
-		password = strings.TrimRight(string(b), "\r\n")
+		// A password file often ends with a line ending, for example when
+		// echo wrote it. Remove one "\n" or "\r\n". All other bytes are part
+		// of the password.
+		password = string(b)
+		if p, ok := strings.CutSuffix(password, "\r\n"); ok {
+			password = p
+		} else {
+			password = strings.TrimSuffix(password, "\n")
+		}
 		if password == "" {
 			return "", fmt.Errorf("-password-file %s is empty, write the MQTT password into it", passwordFile)
 		}

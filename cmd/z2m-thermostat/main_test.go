@@ -325,6 +325,9 @@ func TestBrokerPassword(t *testing.T) {
 		"/run/secrets/crlf":    "s3cret\r\n",
 		"/run/secrets/spaces":  "pass word \n",
 		"/run/secrets/empty":   "\n",
+		"/run/secrets/two-lf":  "s3cret\n\n",
+		"/run/secrets/bare-cr": "s3cret\r",
+		"/run/secrets/no-eol":  "s3cret",
 	}
 	readFile := func(path string) ([]byte, error) {
 		content, ok := files[path]
@@ -348,6 +351,10 @@ func TestBrokerPassword(t *testing.T) {
 		{name: "file with newline", username: "thermostat", passwordFile: "/run/secrets/newline", want: "s3cret"},
 		{name: "file with CRLF", username: "thermostat", passwordFile: "/run/secrets/crlf", want: "s3cret"},
 		{name: "spaces are part of the password", username: "thermostat", passwordFile: "/run/secrets/spaces", want: "pass word "},
+		// Only one line ending is removed. Other bytes are part of the password.
+		{name: "second newline is kept", username: "thermostat", passwordFile: "/run/secrets/two-lf", want: "s3cret\n"},
+		{name: "bare CR is kept", username: "thermostat", passwordFile: "/run/secrets/bare-cr", want: "s3cret\r"},
+		{name: "file without line ending", username: "thermostat", passwordFile: "/run/secrets/no-eol", want: "s3cret"},
 		{
 			name:         "both sources",
 			username:     "thermostat",
