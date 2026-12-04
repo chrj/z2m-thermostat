@@ -91,6 +91,8 @@ the plug off.
 | `-stale-after` | `90m` | Switch the plug off when the last reading is older than this. Must be at least `1m`. |
 | `-interval` | `5m` | Time between two sends of an unchanged state. Must be at least `30s`. |
 | `-auto-off` | `0` (off) | Countdown for the plug, sent with each ON command. Must be longer than `-interval` plus 30 seconds. |
+| `-username` | (none) | MQTT username, if the broker requires a login. |
+| `-password-file` | (none) | File that holds the MQTT password. See [Broker login](#broker-login). |
 
 The defaults of `-stale-after` and `-interval` fit a sensor that reports at
 least one time each hour. Use an `-auto-off` of three times the `-interval`.
@@ -99,6 +101,59 @@ Then two lost commands in sequence do not switch the plug off.
 The defaults of `-min` and `-max` fit temperatures in °C and humidity in
 percent. For a different property, set a range that the sensor can really
 measure.
+
+## Broker login
+
+If the broker requires a login, set `-username`. Then give the password in one
+of two ways:
+
+- **In a file**, with `-password-file`. A Docker Compose secret is such a file:
+
+  ```yaml
+  services:
+    z2m-thermostat:
+      # The image and the other settings of the service
+      command:
+        - -username=thermostat
+        - -password-file=/run/secrets/mqtt_password
+        # The other flags
+      secrets:
+        - mqtt_password
+
+  secrets:
+    mqtt_password:
+      file: ./mqtt_password.txt
+  ```
+
+  The container runs as user 65532, so this user must be able to read the
+  file.
+- **In the environment variable `MQTT_PASSWORD`:**
+
+  ```yaml
+      environment:
+        MQTT_PASSWORD: ${MQTT_PASSWORD}
+  ```
+
+  Docker Compose reads `${MQTT_PASSWORD}` from the `.env` file next to
+  `docker-compose.yaml`.
+
+There is no flag for the password, because other users of the host can read
+the command line of a process. `docker inspect` shows the environment
+variables of a container, so the file is the safer choice.
+
+The broker user needs permission to read the sensor topic and to write the set
+topic of the plug. For example, in a Mosquitto ACL file:
+
+```text
+user thermostat
+topic read zigbee2mqtt/garage
+topic write zigbee2mqtt/garage-heater/set
+```
+
+For TLS, use an `ssl://` URL, for example
+`-broker=ssl://broker.example.com:8883`. The controller checks the certificate
+of the broker against the CA certificates in the image. A self-signed
+certificate does not work yet.
 
 ## Examples
 

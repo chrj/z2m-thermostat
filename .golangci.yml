@@ -9,6 +9,14 @@ linters:
     - misspell
     - noctx
 
+  exclusions:
+    rules:
+      # Tests use made-up passwords and password file paths as test data.
+      - path: _test\.go
+        linters:
+          - gosec
+        text: G101
+
 formatters:
   enable:
     - gofmt

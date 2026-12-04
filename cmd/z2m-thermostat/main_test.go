@@ -5,10 +5,12 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"io/fs"
 	"testing"
 	"time"
 
 	mqtt "github.com/eclipse/paho.mqtt.golang"
+	"github.com/eclipse/paho.mqtt.golang/packets"
 
 	"github.com/chrj/z2m-thermostat/internal/thermostat"
 )
@@ -47,7 +49,8 @@ func TestParseFlags(t *testing.T) {
 			name: "all flags",
 			args: with("-broker", "tcp://10.0.0.1:1883", "-client-id", "heater-2", "-base-topic", "z2m",
 				"-property", "humidity", "-min", "0", "-max", "95",
-				"-stale-after", "20m", "-interval", "1m", "-auto-off", "15m"),
+				"-stale-after", "20m", "-interval", "1m", "-auto-off", "15m",
+				"-username", "thermostat", "-password-file", "/run/secrets/mqtt_password"),
 			want: config{
 				broker:     "tcp://10.0.0.1:1883",
 				clientID:   "heater-2",
@@ -62,6 +65,9 @@ func TestParseFlags(t *testing.T) {
 				staleAfter: 20 * time.Minute,
 				interval:   time.Minute,
 				autoOff:    15 * time.Minute,
+
+				username:     "thermostat",
+				passwordFile: "/run/secrets/mqtt_password",
 			},
 		},
 		{
@@ -308,6 +314,125 @@ func TestPublisher(t *testing.T) {
 			}
 			if fmt.Sprint(c.published) != fmt.Sprint(tt.wantPublished) {
 				t.Errorf("published %q, want %q", c.published, tt.wantPublished)
+			}
+		})
+	}
+}
+
+func TestBrokerPassword(t *testing.T) {
+	files := map[string]string{
+		"/run/secrets/newline": "s3cret\n",
+		"/run/secrets/crlf":    "s3cret\r\n",
+		"/run/secrets/spaces":  "pass word \n",
+		"/run/secrets/empty":   "\n",
+		"/run/secrets/two-lf":  "s3cret\n\n",
+		"/run/secrets/bare-cr": "s3cret\r",
+		"/run/secrets/no-eol":  "s3cret",
+	}
+	readFile := func(path string) ([]byte, error) {
+		content, ok := files[path]
+		if !ok {
+			return nil, &fs.PathError{Op: "open", Path: path, Err: fs.ErrNotExist}
+		}
+		return []byte(content), nil
+	}
+
+	tests := []struct {
+		name         string
+		username     string
+		envPassword  string
+		passwordFile string
+		want         string
+		wantErr      string
+	}{
+		{name: "no login"},
+		{name: "username only", username: "thermostat"},
+		{name: "password from the environment", username: "thermostat", envPassword: "s3cret", want: "s3cret"},
+		{name: "file with newline", username: "thermostat", passwordFile: "/run/secrets/newline", want: "s3cret"},
+		{name: "file with CRLF", username: "thermostat", passwordFile: "/run/secrets/crlf", want: "s3cret"},
+		{name: "spaces are part of the password", username: "thermostat", passwordFile: "/run/secrets/spaces", want: "pass word "},
+		// Only one line ending is removed. Other bytes are part of the password.
+		{name: "second newline is kept", username: "thermostat", passwordFile: "/run/secrets/two-lf", want: "s3cret\n"},
+		{name: "bare CR is kept", username: "thermostat", passwordFile: "/run/secrets/bare-cr", want: "s3cret\r"},
+		{name: "file without line ending", username: "thermostat", passwordFile: "/run/secrets/no-eol", want: "s3cret"},
+		{
+			name:         "both sources",
+			username:     "thermostat",
+			envPassword:  "s3cret",
+			passwordFile: "/run/secrets/newline",
+			wantErr:      "set the MQTT password in MQTT_PASSWORD or with -password-file, not both",
+		},
+		{
+			name:         "missing file",
+			username:     "thermostat",
+			passwordFile: "/run/secrets/missing",
+			wantErr:      "read -password-file: open /run/secrets/missing: file does not exist",
+		},
+		{
+			name:         "empty file",
+			username:     "thermostat",
+			passwordFile: "/run/secrets/empty",
+			wantErr:      "-password-file /run/secrets/empty is empty, write the MQTT password into it",
+		},
+		{
+			name:        "password without username",
+			envPassword: "s3cret",
+			wantErr:     "an MQTT password needs a username, set -username",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := brokerPassword(tt.username, tt.envPassword, tt.passwordFile, readFile)
+			if tt.wantErr != "" {
+				if err == nil || err.Error() != tt.wantErr {
+					t.Fatalf("brokerPassword() error = %v, want %q", err, tt.wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("brokerPassword() error = %v", err)
+			}
+			if got != tt.want {
+				t.Errorf("brokerPassword() = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestPasswordSource(t *testing.T) {
+	tests := []struct {
+		envPassword  string
+		passwordFile string
+		want         string
+	}{
+		{want: "none"},
+		{envPassword: "s3cret", want: "from MQTT_PASSWORD"},
+		{passwordFile: "/run/secrets/mqtt_password", want: "from file /run/secrets/mqtt_password"},
+	}
+	for _, tt := range tests {
+		if got := passwordSource(tt.envPassword, tt.passwordFile); got != tt.want {
+			t.Errorf("passwordSource(%q, %q) = %q, want %q", tt.envPassword, tt.passwordFile, got, tt.want)
+		}
+	}
+}
+
+func TestConnectHint(t *testing.T) {
+	const loginHint = "make sure that -username and the password (MQTT_PASSWORD or -password-file) match a user of the broker"
+	tests := []struct {
+		name string
+		err  error
+		want string
+	}{
+		{name: "not authorized", err: packets.ErrorRefusedNotAuthorised, want: loginHint},
+		{name: "bad username or password", err: packets.ErrorRefusedBadUsernameOrPassword, want: loginHint},
+		{name: "wrapped refusal", err: fmt.Errorf("%w : %w", packets.ErrorRefusedNotAuthorised, io.EOF), want: loginHint},
+		{name: "network error", err: errors.New("dial tcp 127.0.0.1:1883: connect: connection refused")},
+		{name: "other refusal", err: packets.ErrorRefusedServerUnavailable},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := connectHint(tt.err); got != tt.want {
+				t.Errorf("connectHint(%v) = %q, want %q", tt.err, got, tt.want)
 			}
 		})
 	}
