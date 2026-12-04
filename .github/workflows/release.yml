@@ -5,7 +5,8 @@ on:
     tags:
       - "v*.*.*"
   # To publish a tag again, run this workflow from the Actions tab and select
-  # the tag in "Use workflow from".
+  # the tag in "Use workflow from". A manual run publishes only the full
+  # version tag, so that an older release cannot take over 1.2, 1 or latest.
   workflow_dispatch:
 
 permissions:
@@ -30,16 +31,19 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      # For v1.2.3 the tags are 1.2.3, 1.2, 1 and latest. Before 1.0, there is
-      # no major tag, because a 0 tag would hold every 0.x release.
+      # For a tag push of v1.2.3 the tags are 1.2.3, 1.2, 1 and latest. Before
+      # 1.0, there is no major tag, because a 0 tag would hold every 0.x
+      # release. A manual run publishes only 1.2.3.
       - id: meta
         uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
         with:
           images: ghcr.io/${{ github.repository }}
+          flavor: |
+            latest=${{ github.event_name == 'push' && 'auto' || 'false' }}
           tags: |
             type=semver,pattern={{version}}
-            type=semver,pattern={{major}}.{{minor}}
-            type=semver,pattern={{major}},enable=${{ !startsWith(github.ref, 'refs/tags/v0.') }}
+            type=semver,pattern={{major}}.{{minor}},enable=${{ github.event_name == 'push' }}
+            type=semver,pattern={{major}},enable=${{ github.event_name == 'push' && !startsWith(github.ref, 'refs/tags/v0.') }}
 
       # Keep the platforms in sync with the Docker Build job in go.yml.
       - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
