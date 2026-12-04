@@ -1,6 +1,8 @@
 # z2m-thermostat
 
 [![CI](https://github.com/chrj/z2m-thermostat/actions/workflows/go.yml/badge.svg)](https://github.com/chrj/z2m-thermostat/actions/workflows/go.yml)
+[![Release](https://img.shields.io/github/v/release/chrj/z2m-thermostat)](https://github.com/chrj/z2m-thermostat/releases/latest)
+[![Image](https://img.shields.io/badge/ghcr.io-chrj%2Fz2m--thermostat-blue?logo=docker&logoColor=white)](https://github.com/chrj/z2m-thermostat/pkgs/container/z2m-thermostat)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
 z2m-thermostat switches a zigbee2mqtt plug on and off from a value of a
