@@ -1,5 +1,10 @@
 # z2m-thermostat
 
+[![CI](https://github.com/chrj/z2m-thermostat/actions/workflows/go.yml/badge.svg)](https://github.com/chrj/z2m-thermostat/actions/workflows/go.yml)
+[![Release](https://img.shields.io/github/v/release/chrj/z2m-thermostat)](https://github.com/chrj/z2m-thermostat/releases/latest)
+[![Image](https://img.shields.io/badge/ghcr.io-chrj%2Fz2m--thermostat-blue?logo=docker&logoColor=white)](https://github.com/chrj/z2m-thermostat/pkgs/container/z2m-thermostat)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+
 z2m-thermostat switches a zigbee2mqtt plug on and off from a value of a
 zigbee2mqtt sensor. It uses two thresholds (hysteresis). The value can be any
 number in the messages of the sensor, for example `temperature` or `humidity`.
@@ -13,6 +18,111 @@ Some uses:
 The controller runs as a container next to zigbee2mqtt. The image
 `ghcr.io/chrj/z2m-thermostat` is for `linux/amd64`, `linux/arm64`, and
 `linux/arm/v7`, so it also runs on a Raspberry Pi.
+
+## Install
+
+### Before you connect a device
+
+Do these steps first:
+
+1. Stop zigbee2mqtt from caching the value of the sensor. Send this message,
+   with the friendly name of your sensor and the name of your property:
+
+   ```sh
+   mosquitto_pub -t zigbee2mqtt/bridge/request/device/options \
+     -m '{"id":"garage","options":{"filtered_cache":["^temperature$"]}}'
+   ```
+
+   zigbee2mqtt adds cached values to each message of a device. Without this
+   setting, a report of a different property also carries the last value of
+   `-property`. That report then counts as a new reading, and the stale check
+   cannot work.
+2. Set `power_on_behavior` of the plug to `off`. Then the device stays off
+   after a power failure.
+3. Make sure that the plug can carry the current of the device. For example, a
+   1500 W heater at 120 V uses 12.5 A.
+4. Keep the safety features of the device on. For example, keep the
+   thermostat, the tip-over switch, and the overheat cutoff of a heater on.
+
+### Run with Docker Compose
+
+1. Add this service to the `docker-compose.yaml` of zigbee2mqtt:
+
+   ```yaml
+   z2m-thermostat:
+     image: ghcr.io/chrj/z2m-thermostat:0.1
+     container_name: z2m-thermostat
+     restart: unless-stopped
+     # A send in progress and the OFF at shutdown can each take 20 s.
+     # The default of 10 s can stop the process before the OFF.
+     stop_grace_period: 45s
+     depends_on:
+       - mqtt
+     command:
+       - -broker=tcp://mqtt:1883
+       - -sensor=garage
+       - -plug=garage-heater
+       - -on=5
+       - -off=8
+       - -auto-off=15m
+   ```
+
+   `mqtt` is the name of the broker service in the same compose file. If the
+   broker is on a different host, use its address, for example
+   `-broker=tcp://192.168.1.10:1883`. Then also remove `depends_on`, because
+   Docker Compose rejects a dependency on a service that the file does not
+   have.
+
+2. Start the service:
+
+   ```sh
+   docker compose up -d z2m-thermostat
+   ```
+
+3. Read the log:
+
+   ```sh
+   docker compose logs -f z2m-thermostat
+   ```
+
+   The log shows the version, `connected to broker`, and the switching rule,
+   for example `rule="on at or below 5, off at or above 8"`. Then it shows one
+   `reading` line for each sensor message that has the property.
+
+### Run with docker run
+
+```sh
+docker run -d --name z2m-thermostat --restart unless-stopped --stop-timeout 45 \
+  ghcr.io/chrj/z2m-thermostat:0.1 \
+  -broker=tcp://192.168.1.10:1883 \
+  -sensor=garage -plug=garage-heater -on=5 -off=8 -auto-off=15m
+```
+
+In a container, `localhost` is the container itself. Use the address of the
+host that runs the broker.
+
+### Image tags
+
+| Tag | Image |
+|---|---|
+| `0.1.0` | One release. This tag does not change. |
+| `0.1` | The newest `0.1.x` release. It gets bug fixes, but no new features. |
+| `latest` | The newest release. |
+
+From version 1.0, a major tag such as `1` holds the newest `1.x` release.
+The changes of each release are in [CHANGELOG.md](CHANGELOG.md).
+
+### Build from source
+
+To build the image yourself, clone this repository next to your
+`docker-compose.yaml`:
+
+```sh
+git clone https://github.com/chrj/z2m-thermostat.git
+```
+
+Then use `build: ./z2m-thermostat` instead of `image:` in the service, and
+start it with `docker compose up -d --build z2m-thermostat`.
 
 ## How it works
 
@@ -193,105 +303,6 @@ command:
   - -client-id=z2m-thermostat-office
 ```
 
-## Install
-
-### Before you connect a device
-
-Do these steps first:
-
-1. Stop zigbee2mqtt from caching the value of the sensor. Send this message,
-   with the friendly name of your sensor and the name of your property:
-
-   ```sh
-   mosquitto_pub -t zigbee2mqtt/bridge/request/device/options \
-     -m '{"id":"garage","options":{"filtered_cache":["^temperature$"]}}'
-   ```
-
-   zigbee2mqtt adds cached values to each message of a device. Without this
-   setting, a report of a different property also carries the last value of
-   `-property`. That report then counts as a new reading, and the stale check
-   cannot work.
-2. Set `power_on_behavior` of the plug to `off`. Then the device stays off
-   after a power failure.
-3. Make sure that the plug can carry the current of the device. For example, a
-   1500 W heater at 120 V uses 12.5 A.
-4. Keep the safety features of the device on. For example, keep the
-   thermostat, the tip-over switch, and the overheat cutoff of a heater on.
-
-### Run with Docker Compose
-
-1. Add this service to the `docker-compose.yaml` of zigbee2mqtt:
-
-   ```yaml
-   z2m-thermostat:
-     image: ghcr.io/chrj/z2m-thermostat:0.1
-     container_name: z2m-thermostat
-     restart: unless-stopped
-     # A send in progress and the OFF at shutdown can each take 20 s.
-     # The default of 10 s can stop the process before the OFF.
-     stop_grace_period: 45s
-     depends_on:
-       - mqtt
-     command:
-       - -broker=tcp://mqtt:1883
-       - -sensor=garage
-       - -plug=garage-heater
-       - -on=5
-       - -off=8
-       - -auto-off=15m
-   ```
-
-   `mqtt` is the name of the broker service in the same compose file. If the
-   broker is on a different host, use its address, for example
-   `-broker=tcp://192.168.1.10:1883`. Then also remove `depends_on`, because
-   Docker Compose rejects a dependency on a service that the file does not
-   have.
-
-2. Start the service:
-
-   ```sh
-   docker compose up -d z2m-thermostat
-   ```
-
-3. Read the log:
-
-   ```sh
-   docker compose logs -f z2m-thermostat
-   ```
-
-   The log shows the version, `connected to broker`, and the switching rule,
-   for example `rule="on at or below 5, off at or above 8"`. Then it shows one
-   `reading` line for each sensor message that has the property.
-
-### Run with docker run
-
-```sh
-docker run -d --name z2m-thermostat --restart unless-stopped --stop-timeout 45 \
-  ghcr.io/chrj/z2m-thermostat:0.1 \
-  -broker=tcp://192.168.1.10:1883 \
-  -sensor=garage -plug=garage-heater -on=5 -off=8 -auto-off=15m
-```
-
-In a container, `localhost` is the container itself. Use the address of the
-host that runs the broker.
-
-### Image tags
-
-| Tag | Image |
-|---|---|
-| `0.1.0` | One release. This tag does not change. |
-| `0.1` | The newest `0.1.x` release. It gets bug fixes, but no new features. |
-| `latest` | The newest release. |
-
-From version 1.0, a major tag such as `1` holds the newest `1.x` release.
-The changes of each release are in [CHANGELOG.md](CHANGELOG.md).
-
-### Build from source
-
-To build the image yourself, put this repository next to your
-`docker-compose.yaml`. Then use `build: ./z2m-thermostat` instead of `image:`
-in the service, and start it with `docker compose up -d --build z2m-thermostat`.
-
 ## Development
 
 ```sh
@@ -300,14 +311,14 @@ make lint    # golangci-lint run ./...
 make docker  # build the container image
 ```
 
-Releases use [release-please](https://github.com/googleapis/release-please).
-It reads the conventional commit messages on `main` and keeps a release pull
-request open. When the release pull request is merged, release-please tags
-the release. The tag starts the Release workflow, which publishes the image
-for all platforms.
+Commit messages and pull request titles use
+[Conventional Commits](https://www.conventionalcommits.org/), for example
+`feat: ...` or `fix: ...`.
+[release-please](https://github.com/googleapis/release-please) uses them to
+keep a release pull request and [CHANGELOG.md](CHANGELOG.md) up to date. When
+the release pull request is merged, release-please tags the release. The tag
+starts the Release workflow, which publishes the image for all platforms.
 
-GitHub makes a new package private, also for a public repository. After the
-first release, open the `z2m-thermostat` package on GitHub, go to Package
-settings, and change the visibility to Public. Do this before you announce the
-release, because until then `docker pull` fails for other users. Later
-releases keep the visibility.
+## License
+
+MIT. See [LICENSE](LICENSE).
