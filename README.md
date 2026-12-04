@@ -250,3 +250,9 @@ It reads the conventional commit messages on `main` and keeps a release pull
 request open. When the release pull request is merged, release-please tags
 the release. The tag starts the Release workflow, which publishes the image
 for all platforms.
+
+GitHub makes a new package private, also for a public repository. After the
+first release, open the `z2m-thermostat` package on GitHub, go to Package
+settings, and change the visibility to Public. Do this before you announce the
+release, because until then `docker pull` fails for other users. Later
+releases keep the visibility.
