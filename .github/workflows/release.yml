@@ -35,15 +35,50 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
+      # The base image of the final stage, from the last FROM line of the
+      # Dockerfile, for the OCI base.name annotation. If the line pins a digest
+      # (name@sha256:...), the digest is also given as base.digest.
+      - id: base
+        name: Read the base image
+        run: |
+          base=$(awk '/^FROM / { for (i = 2; i <= NF; i++) if ($i !~ /^--/) { image = $i; break } } END { print image }' Dockerfile)
+          if [ -z "$base" ]; then
+            echo "::error::No FROM line in the Dockerfile"
+            exit 1
+          fi
+          {
+            echo "metadata<<EOF"
+            echo "org.opencontainers.image.base.name=${base%@*}"
+            case "$base" in
+              *@sha256:*) echo "org.opencontainers.image.base.digest=${base#*@}" ;;
+            esac
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
+
       # For a tag push of v1.2.3 the tags are 1.2.3, 1.2, 1 and latest. Before
       # 1.0, there is no major tag, because a 0 tag would hold every 0.x
       # release. A manual run publishes only 1.2.3.
+      #
+      # The annotations (description, source, license and more) go on the image
+      # index too. For a multi-platform image, the ghcr.io package page reads
+      # the description from the index, not from the labels. The labels and
+      # annotations inputs add the OCI keys that metadata-action does not set.
       - id: meta
         uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
+        env:
+          DOCKER_METADATA_ANNOTATIONS_LEVELS: manifest,index
         with:
           images: ghcr.io/${{ github.repository }}
           flavor: |
             latest=${{ github.event_name == 'push' && 'auto' || 'false' }}
+          labels: |
+            org.opencontainers.image.documentation=https://github.com/${{ github.repository }}#readme
+            org.opencontainers.image.authors=Christian Joergensen
+            ${{ steps.base.outputs.metadata }}
+          annotations: |
+            org.opencontainers.image.documentation=https://github.com/${{ github.repository }}#readme
+            org.opencontainers.image.authors=Christian Joergensen
+            ${{ steps.base.outputs.metadata }}
           tags: |
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}},enable=${{ github.event_name == 'push' }}
@@ -62,6 +97,7 @@ jobs:
           provenance: false
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
+          annotations: ${{ steps.meta.outputs.annotations }}
           build-args: VERSION=${{ steps.meta.outputs.version }}
 
       # The attestation is signed with Sigstore and stored by GitHub, not in the
