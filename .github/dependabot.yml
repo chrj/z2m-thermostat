@@ -14,14 +14,14 @@ updates:
         patterns:
           - "*"
 
-  # This repository makes no releases, so the prefix does not need to be a
-  # releasable type under release-please.
+  # "fix" is a releasable type under release-please, so a dependency update
+  # cuts a release, and the published image gets the new dependency.
   - package-ecosystem: gomod
     directory: /
     schedule:
       interval: weekly
     commit-message:
-      prefix: build
+      prefix: fix
       include: scope
     groups:
       go-deps:
@@ -30,3 +30,17 @@ updates:
         update-types:
           - minor
           - patch
+
+  # The Dockerfile pins the base images by digest. A new digest is often a
+  # security fix in the base image, so "fix" makes it cut a release too.
+  - package-ecosystem: docker
+    directory: /
+    schedule:
+      interval: weekly
+    commit-message:
+      prefix: fix
+      include: scope
+    groups:
+      base-images:
+        patterns:
+          - "*"
