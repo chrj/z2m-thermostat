@@ -147,6 +147,13 @@ start it with `docker compose up -d --build z2m-thermostat`.
 The controller subscribes to the topic of the sensor, for example
 `zigbee2mqtt/garage`. It reads the `-property` field of each message.
 
+The controller compares numbers and has no units. Give `-on`, `-off`, `-min`,
+and `-max` in the unit of the values that the sensor sends. zigbee2mqtt sends
+`temperature` in °C, and the device page in the zigbee2mqtt frontend shows the
+unit of each value. For example, to switch a heater on at 41 °F and off at
+46.4 °F, use `-on=5 -off=8`. To change °F to °C, subtract 32, then multiply by
+5/9.
+
 The order of `-on` and `-off` sets the direction:
 
 | Thresholds | The plug switches on | The plug switches off | Example devices |
