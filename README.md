@@ -120,6 +120,16 @@ that an image comes from this repository, use the GitHub CLI:
 gh attestation verify oci://ghcr.io/chrj/z2m-thermostat:latest --owner chrj
 ```
 
+Releases after 0.1.1 also have a signed SBOM attestation in SPDX format. The
+SBOM lists the Go modules of the binary and the packages of the base image. To
+make sure of the SBOM and to show it:
+
+```sh
+gh attestation verify oci://ghcr.io/chrj/z2m-thermostat:latest --owner chrj \
+  --predicate-type https://spdx.dev/Document/v2.3 \
+  --format json --jq '.[0].verificationResult.statement.predicate'
+```
+
 ### Build from source
 
 To build the image yourself, clone this repository next to your
