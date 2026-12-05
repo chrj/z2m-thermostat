@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.2](https://github.com/chrj/z2m-thermostat/compare/v0.1.1...v0.1.2) (2026-12-05)
+
+
+### Documentation
+
+* describe the units of the thresholds ([#14](https://github.com/chrj/z2m-thermostat/issues/14)) ([4da256a](https://github.com/chrj/z2m-thermostat/commit/4da256acf47b0fae02997e10f6861fe4d7964d1e))
+
 ## [0.1.1](https://github.com/chrj/z2m-thermostat/compare/v0.1.0...v0.1.1) (2026-12-05)
 
 
