@@ -112,6 +112,14 @@ host that runs the broker.
 From version 1.0, a major tag such as `1` holds the newest `1.x` release.
 The changes of each release are in [CHANGELOG.md](CHANGELOG.md).
 
+Releases after 0.1.0 have a signed build provenance attestation. It shows the
+repository, the workflow, and the commit that built the image. To make sure
+that an image comes from this repository, use the GitHub CLI:
+
+```sh
+gh attestation verify oci://ghcr.io/chrj/z2m-thermostat:latest --owner chrj
+```
+
 ### Build from source
 
 To build the image yourself, clone this repository next to your
