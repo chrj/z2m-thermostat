@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.1](https://github.com/chrj/z2m-thermostat/compare/v0.1.0...v0.1.1) (2026-12-05)
+
+
+### Other
+
+* prepare the workflows and README for the public repository ([#7](https://github.com/chrj/z2m-thermostat/issues/7)) ([3d3f93d](https://github.com/chrj/z2m-thermostat/commit/3d3f93df977aac41dff2e5257ee9f605b4826c88))
+
 ## 0.1.0 (2026-12-04)
 
 
