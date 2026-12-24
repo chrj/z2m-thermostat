@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.4](https://github.com/chrj/z2m-thermostat/compare/v0.1.3...v0.1.4) (2026-12-24)
+
+
+### Bug Fixes
+
+* **deps:** bump golang ([#19](https://github.com/chrj/z2m-thermostat/issues/19)) ([99bfe1d](https://github.com/chrj/z2m-thermostat/commit/99bfe1d6032c8edb9087f0a0177a5c230ad94718))
+
 ## [0.1.3](https://github.com/chrj/z2m-thermostat/compare/v0.1.2...v0.1.3) (2026-12-11)
 
 
